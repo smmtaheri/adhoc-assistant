@@ -132,6 +132,8 @@ SERVICE_TEXTS = {
         "review_warning_main_assignment_spread": "Main assignment spread is {spread}; overloaded: {overloaded}; underloaded: {underloaded}.",
         "availability_risk_detail": "{name} ({available}/{workdays} available)",
         "review_warning_availability_fairness_risk": "Availability fairness risk: {details}. The bot may not be able to build a fair schedule. Use Request corrections to resend their forms, or approve if this is expected.",
+        "thursday_unavailability_detail": "{name} marked {unavailable}/{thursdays} Thursdays as unavailable",
+        "review_warning_thursday_unavailability": "Thursday availability warning: {details}. Review these responses before approving.",
         "survey_start_delivery_failed": "Availability survey started, but these members could not be messaged:\n{members}",
         "preview_delivery_failed": "Preview was saved for review, but delivery failed for:\n{errors}",
         "preview_delivery_no_admin": "Preview saved but no admin could be reached: {errors}",
@@ -210,6 +212,8 @@ SERVICE_TEXTS = {
         "review_warning_main_assignment_spread": "اختلاف پخش نفر اصلی {spread} است؛ پرکارترها: {overloaded}؛ کم‌کارترها: {underloaded}.",
         "availability_risk_detail": "{name} ({available}/{workdays} روز در دسترس)",
         "review_warning_availability_fairness_risk": "ریسک عدالت دسترسی: {details}. ممکن است بات نتواند برنامه را منصفانه بچیند. اگر لازم است درخواست اصلاح بفرست، یا اگر قابل قبول است تایید کن.",
+        "thursday_unavailability_detail": "{name}: {unavailable} مورد از {thursdays} پنجشنبه را عدم دسترسی زده است",
+        "review_warning_thursday_unavailability": "هشدار عدم دسترسی پنجشنبه: {details}. لطفاً قبل از تایید، پاسخ این افراد را بررسی کنید.",
         "survey_start_delivery_failed": "نظرسنجی دسترسی شروع شد، ولی به این افراد نمی‌شود پیام داد:\n{members}",
         "preview_delivery_failed": "پیش‌نمایش برای بررسی ذخیره شد، ولی ارسال به این ادمین‌ها ناموفق بود:\n{errors}",
         "preview_delivery_no_admin": "پیش‌نمایش ذخیره شد ولی هیچ ادمینی قابل دسترس نبود: {errors}",
@@ -288,6 +292,8 @@ SERVICE_TEXTS = {
         "review_warning_main_assignment_spread": "فرق توزيع المسؤول الأساسي هو {spread}؛ الأكثر تحميلا: {overloaded}؛ الأقل تحميلا: {underloaded}.",
         "availability_risk_detail": "{name} ({available}/{workdays} أيام متاحة)",
         "review_warning_availability_fairness_risk": "مخاطر عدالة التوافر: {details}. قد لا يستطيع البوت بناء جدول عادل. أرسل طلب تعديل إذا لزم، أو اعتمد إذا كان هذا متوقعا.",
+        "thursday_unavailability_detail": "{name}: سجّل عدم التوفر في {unavailable} من أصل {thursdays} أيام خميس",
+        "review_warning_thursday_unavailability": "تحذير توافر يوم الخميس: {details}. راجع هذه الردود قبل الاعتماد.",
         "survey_start_delivery_failed": "بدأ استبيان التوافر، لكن تعذرت مراسلة هؤلاء الأعضاء:\n{members}",
         "preview_delivery_failed": "تم حفظ المعاينة للمراجعة، لكن فشل الإرسال إلى:\n{errors}",
         "preview_delivery_no_admin": "تم حفظ المعاينة لكن لا يمكن الوصول إلى أي مسؤول: {errors}",
@@ -366,6 +372,8 @@ SERVICE_TEXTS = {
         "review_warning_main_assignment_spread": "Разброс основных назначений: {spread}; перегружены: {overloaded}; недогружены: {underloaded}.",
         "availability_risk_detail": "{name} ({available}/{workdays} дней доступен)",
         "review_warning_availability_fairness_risk": "Риск справедливости доступности: {details}. Бот может не построить справедливый график. Отправьте запрос правок или утвердите, если это ожидаемо.",
+        "thursday_unavailability_detail": "{name}: недоступен {unavailable} из {thursdays} четвергов",
+        "review_warning_thursday_unavailability": "Предупреждение о доступности по четвергам: {details}. Проверьте эти ответы перед утверждением.",
         "survey_start_delivery_failed": "Опрос доступности начался, но этим участникам не удалось отправить сообщение:\n{members}",
         "preview_delivery_failed": "Превью сохранено для проверки, но доставка не удалась для:\n{errors}",
         "preview_delivery_no_admin": "Превью сохранено, но ни один администратор недоступен: {errors}",
@@ -515,6 +523,22 @@ def review_warning_text(
                     workdays=item["workday_count"],
                 )
                 for item in values.pop("risks")
+            ],
+            calendar_type,
+            language,
+        )
+    if "thursday_risks" in values and isinstance(values["thursday_risks"], list):
+        values["details"] = format_names(
+            [
+                service_text(
+                    "thursday_unavailability_detail",
+                    language,
+                    calendar_type,
+                    name=item["name"],
+                    unavailable=item["unavailable_count"],
+                    thursdays=item["thursday_count"],
+                )
+                for item in values.pop("thursday_risks")
             ],
             calendar_type,
             language,
@@ -1268,6 +1292,42 @@ def build_review_report(
         )
         for member in active
     ]
+    thursday_workdays = [
+        workday
+        for workday in month_workdays(year, month, calendar_type)
+        if workday.weekday() == 3
+    ]
+    thursday_unavailability_risks = []
+    for member in active:
+        response = member_responses[member.telegram_id]
+        person = response_person(member, response, year, month, calendar_type)
+        unavailable_thursdays = sum(
+            1
+            for workday in thursday_workdays
+            if not is_available(person, workday)
+        )
+        if unavailable_thursdays == 0:
+            continue
+        thursday_unavailability_risks.append(
+            {
+                "telegram_id": member.telegram_id,
+                "name": member.name,
+                "unavailable_count": unavailable_thursdays,
+                "thursday_count": len(thursday_workdays),
+            }
+        )
+        if member.telegram_id > 0:
+            flagged_member_ids.add(member.telegram_id)
+
+    if thursday_unavailability_risks:
+        add_review_warning(
+            warnings,
+            warning_items,
+            calendar_type,
+            "review_warning_thursday_unavailability",
+            thursday_risks=thursday_unavailability_risks,
+        )
+
     average_unavailable = (
         sum(item["unavailable_count"] for item in availability) / len(availability)
         if availability
@@ -1320,6 +1380,7 @@ def build_review_report(
     return {
         "status": status,
         "coverage_warnings": coverage_warnings,
+        "thursday_unavailability_risks": thursday_unavailability_risks,
         "availability_fairness_risks": availability_fairness_risks,
         "warnings": warnings,
         "warning_items": warning_items,

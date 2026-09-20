@@ -1924,7 +1924,13 @@ role = "frontend"
 
             bot.send_survey_by_id(survey.id)
 
-            self.assertEqual(fake.messages[0]["text"], "The monthly availability survey is open. Tap Start to enter your days.")
+            self.assertEqual(
+                fake.messages[0]["text"],
+                "The monthly availability survey is open.\n\n"
+                "Please select only the days when you are unavailable for bug duty.\n\n"
+                "If you are available all month, tap “I am available all month”.\n\n"
+                f"Survey ID: {survey.id}",
+            )
             self.assertIn("av:", fake.messages[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
             bot.handle_availability_callback(
                 {
@@ -2313,6 +2319,7 @@ role = "frontend"
             self.assertIn("needs review", fake.messages[0]["text"])
             self.assertEqual(fake.messages[1]["chat_id"], 99)
             self.assertIn("Revision window opened for: Ali", fake.messages[1]["text"])
+
             self.assertEqual(
                 fake.messages[1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
                 admin(bot, "close"),
@@ -2320,6 +2327,34 @@ role = "frontend"
 
             bot.handle_private_text(2, "/start")
             self.assertIn("closed", fake.messages[-1]["text"])
+
+    def test_thursday_unavailability_is_flagged_for_admin_review(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bot_settings = settings(tmp_path)
+
+            repo = BotRepository(bot_settings.database_path)
+            configure_runtime(repo, tmp_path)
+            repo.set_telegram_destination(group_chat_id=-100123, topic_id=456)
+            fake = FakeTelegram()
+            bot = AdhocTelegramBot(bot_settings, members(), repo, fake)
+            survey = seed_collecting_survey(repo)
+            repo.save_survey_response(
+                survey.id,
+                AvailabilityResponse(1, "Ali", [], ["thursday"], True),
+            )
+            repo.save_survey_response(
+                survey.id,
+                AvailabilityResponse(2, "Sara", [], [], True),
+            )
+
+            bot.maybe_create_preview(date(2026, 8, 1))
+
+            review = json.loads(repo.get_survey(survey.id).review_json or "{}")
+            self.assertEqual(review["thursday_unavailability_risks"][0]["name"], "Ali")
+            self.assertEqual(review["flagged_member_ids"], [1])
+            self.assertIn("Thursday availability warning", fake.messages[-1]["text"])
+            self.assertIn("Request corrections will be sent to: Ali", fake.messages[-1]["text"])
 
     def test_local_only_participants_are_not_messaged_and_do_not_block_collection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

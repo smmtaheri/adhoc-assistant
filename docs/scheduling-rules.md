@@ -44,6 +44,11 @@ without reading the whole codebase first.
 If one or more members mark themselves unavailable so much that the schedule
 cannot be fair, the admin preview must show a short warning.
 
+The admin preview must also flag every member who marks one or more Thursday
+workdays unavailable. Thursday availability is a deliberate review point
+because Thursday assignments have the highest fairness weight. This warning is
+non-blocking, but it must add the member to the correction/resend flow.
+
 The warning should:
 
 - name the affected members;
