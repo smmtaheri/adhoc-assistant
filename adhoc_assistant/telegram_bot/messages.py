@@ -63,7 +63,12 @@ def default_bot_messages(language: str | None, calendar: str = "gregorian") -> d
             "survey_ended": "این نظرسنجی به پایان رسیده است.",
             "no_schedule_today": "برای امروز برنامه‌ی ادهاک ثبت نشده است.",
             "already_submitted_contact_admin": "پاسخ شما قبلاً ثبت شده است. اگر نیاز به اصلاح دارید با ادمین هماهنگ کنید.",
-            "survey_invite": "نظرسنجی دسترسی ماهانه فعال شده است. برای ثبت روزها دکمه شروع را بزنید.",
+            "survey_invite": (
+                "نظرسنجی دسترسی ماهانه باز است.\n\n"
+                "لطفاً فقط روزهایی را انتخاب کنید که نمی‌توانید در آن‌ها روز ادهاک باشید.\n\n"
+                "اگر تمام ماه در دسترس هستید، گزینه «تمام ماه در دسترسم» را بزنید.\n\n"
+                "شناسه نظرسنجی: {survey_id}"
+            ),
             "survey_reminder": "یادآوری: لطفاً نظرسنجی دسترسی ماهانه را تکمیل کنید.",
             "survey_last_day_group_reminder": "یادآوری روز آخر: لطفاً برای تکمیل نظرسنجی دسترسی اقدام کنید: {mentions}",
         }
@@ -103,7 +108,12 @@ def default_bot_messages(language: str | None, calendar: str = "gregorian") -> d
         "survey_ended": "This survey has ended.",
         "no_schedule_today": "There is no bug day schedule for today.",
         "already_submitted_contact_admin": "Your response has already been submitted. Contact an admin if you need to edit it.",
-        "survey_invite": "The monthly availability survey is open. Tap Start to enter your days.",
+        "survey_invite": (
+            "The monthly availability survey is open.\n\n"
+            "Please select only the days when you are unavailable for bug duty.\n\n"
+            "If you are available all month, tap “I am available all month”.\n\n"
+            "Survey ID: {survey_id}"
+        ),
         "survey_reminder": "Reminder: please complete the monthly availability survey.",
         "survey_last_day_group_reminder": "Last-day reminder: please complete the availability survey: {mentions}",
     }

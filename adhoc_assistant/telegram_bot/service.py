@@ -2417,7 +2417,10 @@ class AdhocTelegramBot:
 
     def send_or_edit_member_invite(self, survey: Survey, member: Member) -> None:
         canonical = self.repo.get_survey_message(survey.id, member.telegram_id)
-        text = self.messages.survey_invite
+        # Keep the survey identity in the invite so users can report/debug a
+        # specific survey. Older DB overrides without this placeholder remain
+        # valid because replace() is intentionally tolerant of missing it.
+        text = self.messages.survey_invite.replace("{survey_id}", survey.id)
         reply_markup = start_survey_keyboard(
             survey.id,
             language=self.language,
