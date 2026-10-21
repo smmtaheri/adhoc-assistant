@@ -1116,6 +1116,37 @@ def parse_stored_datetime(raw_value: str, now: datetime) -> datetime | None:
     return value.astimezone(now.tzinfo)
 
 
+def survey_deadline(
+    calendar_type: str,
+    year: int,
+    month: int,
+    kind: str,
+    now: datetime,
+    configured_window: str,
+    *,
+    existing_closes_at: str = "",
+) -> datetime | None:
+    """Keep upcoming production collection and revisions open until month-end.
+
+    The target month is the month being planned: its local midnight ends the
+    preceding month's response window. Debug surveys keep their timed windows.
+    Late production corrections retain an explicit future deadline, or use the
+    configured window when the normal monthly deadline has already passed.
+    """
+    if kind == SURVEY_KIND_PRODUCTION:
+        month_start = datetime.combine(
+            calendar_month_start(year, month, calendar_type),
+            day_time.min,
+            tzinfo=now.tzinfo,
+        )
+        if now < month_start:
+            return month_start
+        existing = parse_stored_datetime(existing_closes_at, now)
+        if existing is not None and existing > now:
+            return existing
+    return parse_scheduled_datetime(configured_window, now)
+
+
 def build_schedule_config(
     base_config: dict,
     members: list[Member],
@@ -2095,9 +2126,27 @@ class AdhocTelegramBot:
     def responses_for_survey(self, survey: Survey) -> dict[int, AvailabilityResponse]:
         return self.repo.list_survey_responses(survey.id)
 
-    def configured_closes_at(self, now: datetime, raw_value: str | None = None) -> str:
-        raw = self.runtime.survey_collect_for if raw_value is None else raw_value
-        deadline = self.deadline_at(raw, now) if raw else None
+    def configured_closes_at(
+        self,
+        now: datetime,
+        year: int,
+        month: int,
+        *,
+        kind: str = SURVEY_KIND_PRODUCTION,
+        calendar_type: str | None = None,
+    ) -> str:
+        deadline = survey_deadline(
+            calendar_type or self.calendar_type, year, month, kind, now,
+            self.runtime.survey_collect_for,
+        )
+        return deadline.isoformat() if deadline else ""
+
+    def revision_closes_at(self, survey: Survey, now: datetime) -> str:
+        deadline = survey_deadline(
+            survey.calendar_type, survey.year, survey.month, survey.kind, now,
+            self.runtime.revision_collect_for,
+            existing_closes_at=survey.closes_at,
+        )
         return deadline.isoformat() if deadline else ""
 
     def create_survey_record(
@@ -2119,7 +2168,7 @@ class AdhocTelegramBot:
         closes_at_value = (
             closes_at.isoformat()
             if closes_at is not None
-            else self.configured_closes_at(starts_at)
+            else self.configured_closes_at(starts_at, year, month, kind=kind)
         )
         survey = self.repo.create_survey(
             survey_id=survey_identity(self.calendar_type, year, month),
@@ -2154,7 +2203,10 @@ class AdhocTelegramBot:
                 survey.id,
                 status=STATUS_COLLECTING,
                 starts_at=survey.starts_at or now.isoformat(),
-                closes_at=survey.closes_at or self.configured_closes_at(now),
+                closes_at=survey.closes_at or self.configured_closes_at(
+                    now, survey.year, survey.month,
+                    kind=survey.kind, calendar_type=survey.calendar_type,
+                ),
             )
             survey = self.repo.get_survey(survey.id) or survey
         self.repo.clear_revision_allowlist(survey.kind)
@@ -2166,8 +2218,7 @@ class AdhocTelegramBot:
         now: datetime | None = None,
     ) -> Survey:
         now = now or datetime.now(ZoneInfo(self.timezone_name))
-        deadline_at = self.deadline_at(self.runtime.revision_collect_for, now)
-        closes_at = deadline_at.isoformat() if deadline_at else ""
+        closes_at = self.revision_closes_at(survey, now)
         if not self.repo.transition_survey(
             survey.id,
             from_statuses={STATUS_PENDING_ADMIN_REVIEW},
@@ -2359,7 +2410,10 @@ class AdhocTelegramBot:
             survey.id,
             status=STATUS_COLLECTING,
             starts_at=survey.starts_at or now.isoformat(),
-            closes_at=survey.closes_at or self.configured_closes_at(now),
+            closes_at=survey.closes_at or self.configured_closes_at(
+                now, survey.year, survey.month,
+                kind=survey.kind, calendar_type=survey.calendar_type,
+            ),
         )
         survey = self.repo.get_survey(survey.id) or survey
         self.refresh_members()
@@ -2408,7 +2462,10 @@ class AdhocTelegramBot:
             self.repo.update_survey(
                 survey.id,
                 status=STATUS_COLLECTING,
-                closes_at=self.configured_closes_at(now),
+                closes_at=self.configured_closes_at(
+                    now, survey.year, survey.month,
+                    kind=survey.kind, calendar_type=survey.calendar_type,
+                ),
             )
             survey = self.repo.get_survey(survey.id) or survey
         if survey.status != STATUS_COLLECTING:
@@ -2493,10 +2550,8 @@ class AdhocTelegramBot:
                 )
             selected_existing.append(member)
 
-        runtime = self.runtime
         now = datetime.now(ZoneInfo(self.timezone_name))
-        deadline = self.deadline_at(runtime.revision_collect_for, now)
-        closes_at = deadline.isoformat() if deadline else ""
+        closes_at = self.revision_closes_at(survey, now)
         added = self.repo.extend_pending_survey_revision(
             survey.id,
             new_participants,
@@ -4668,12 +4723,10 @@ def create_local_survey(
     if starts_at is None:
         starts_at = now
     closes_raw = args.survey_collect_for or runtime.survey_collect_for
-    closes_at = (
-        parse_scheduled_datetime(closes_raw, starts_at)
-        if closes_raw
-        else None
-    )
     kind = resolve_cli_survey_kind(args)
+    closes_at = survey_deadline(
+        runtime.calendar, year, month, kind, starts_at, closes_raw,
+    )
     created_by = "local-cli-debug" if kind == SURVEY_KIND_DEBUG else "local-cli"
     skip_collect = bool(getattr(args, "direct_preview", False) or getattr(args, "publish_now", False))
     status = STATUS_COLLECTING
@@ -4902,6 +4955,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--survey-collect-for",
         help=(
             "One-shot collect window for --create-survey only. "
+            "Upcoming production surveys always close at the target month's local midnight. "
             "Does not change DB runtime_settings; use --set-survey-collect-for for that."
         ),
     )
@@ -4909,7 +4963,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--revision-collect-for",
         help=(
             "Deprecated no-op for bot policy. "
-            "Use --set-revision-collect-for to change DB runtime_settings."
+            "Use --set-revision-collect-for for debug/late corrections; "
+            "upcoming production revisions keep the monthly deadline."
         ),
     )
     parser.add_argument(
@@ -5227,13 +5282,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--set-survey-collect-for",
         "--set-runtime-survey-collect-for",
         dest="set_runtime_survey_collect_for",
-        help="Store survey_collect_for in DB runtime settings.",
+        help="Store debug/late-production collection duration; upcoming production closes at month-end.",
     )
     parser.add_argument(
         "--set-revision-collect-for",
         "--set-runtime-revision-collect-for",
         dest="set_runtime_revision_collect_for",
-        help="Store revision_collect_for in DB runtime settings.",
+        help="Store debug/late-production revision duration; upcoming production revisions keep month-end.",
     )
     parser.add_argument(
         "--set-survey-days-before-month",
@@ -5660,6 +5715,10 @@ def handle_local_db_command(
             )
         runtime = repo.get_runtime_settings()
         now = datetime.now(ZoneInfo(runtime.timezone))
+        closes_at = survey_deadline(
+            old.calendar_type, old.year, old.month, old.kind, now,
+            runtime.survey_collect_for,
+        )
         new_survey = repo.create_survey(
             survey_id=survey_identity(old.calendar_type, old.year, old.month),
             calendar_type=old.calendar_type,
@@ -5667,9 +5726,7 @@ def handle_local_db_command(
             month=old.month,
             status=STATUS_COLLECTING,
             starts_at=now.isoformat(),
-            closes_at=local_datetime_value(runtime.survey_collect_for, runtime.timezone)
-            if runtime.survey_collect_for
-            else "",
+            closes_at=closes_at.isoformat() if closes_at else "",
             created_by=f"local-restart:{old.id}",
             participants=repo.list_survey_participants(old.id),
             kind=old.kind,

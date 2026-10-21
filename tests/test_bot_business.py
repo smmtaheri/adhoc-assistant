@@ -35,6 +35,7 @@ from adhoc_assistant.telegram_bot.service import (
     resolve_cli_survey_kind,
     response_for_survey_member,
     schedule_members,
+    survey_deadline,
     survey_identity,
 )
 from adhoc_assistant.telegram_bot.repository import (
@@ -1443,7 +1444,7 @@ role = "frontend"
             self.assertEqual(len(captured), 1)
             self.assertIsInstance(captured[0], datetime)
 
-    def test_relative_timed_flow_survey_then_preview(self) -> None:
+    def test_scheduled_production_waits_until_month_end_despite_short_duration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bot_settings = settings(tmp_path)
@@ -1465,7 +1466,8 @@ role = "frontend"
 
             before_survey = start + timedelta(minutes=1)
             survey_time = start + timedelta(minutes=2)
-            preview_time = start + timedelta(minutes=4)
+            early_time = start + timedelta(minutes=4)
+            preview_time = datetime(2026, 8, 1, tzinfo=tehran)
 
             self.assertIsNone(bot.scheduled_survey_due(before_survey))
             self.assertEqual(bot.scheduled_survey_due(survey_time), (2026, 8))
@@ -1476,15 +1478,154 @@ role = "frontend"
             bot.ensure_survey_started(survey_time)
             self.assertEqual(len(fake.messages), 2)
             self.assertEqual(repo.get_monthly_run("gregorian", 2026, 8)["status"], "collecting")
+            self.assertEqual(bot.active_survey_record().closes_at, preview_time.isoformat())
+            self.assertFalse(bot.collection_deadline_reached(early_time))
             self.assertTrue(bot.collection_deadline_reached(preview_time))
 
             preview_calls: list[tuple[int, int, str | None]] = []
             bot.create_preview = (
                 lambda year, month, survey_id=None: preview_calls.append((year, month, survey_id))
             )
+            bot.maybe_create_preview(early_time)
+            self.assertEqual(preview_calls, [])
             bot.maybe_create_preview(preview_time)
             self.assertEqual(preview_calls[0][:2], (2026, 8))
             self.assertTrue(preview_calls[0][2].startswith("S-gregorian-2026-08-"))
+
+    def test_upcoming_production_deadline_uses_target_calendar_month_boundary(self) -> None:
+        cases = [
+            ("jalali", 1405, 8, "2026-10-21T19:30:00+03:30", "2026-10-23T00:00:00+03:30"),
+            ("jalali", 1406, 1, "2027-03-20T18:00:00+03:30", "2027-03-21T00:00:00+03:30"),
+            ("gregorian", 2027, 1, "2026-12-31T18:00:00+03:30", "2027-01-01T00:00:00+03:30"),
+            ("gregorian", 2028, 3, "2028-02-29T18:00:00+00:00", "2028-03-01T00:00:00+00:00"),
+        ]
+        for calendar_type, year, month, now_raw, expected in cases:
+            for window in ("", "+1h", "+3d", "+99d"):
+                with self.subTest(calendar=calendar_type, year=year, month=month, window=window):
+                    now = datetime.fromisoformat(now_raw)
+                    deadline = survey_deadline(
+                        calendar_type, year, month, SURVEY_KIND_PRODUCTION, now, window,
+                        existing_closes_at=(now + timedelta(minutes=5)).isoformat(),
+                    )
+                    self.assertEqual(deadline.isoformat(), expected)
+
+    def test_debug_and_late_production_corrections_keep_configured_windows(self) -> None:
+        now = datetime(2026, 10, 21, 19, tzinfo=ZoneInfo("Asia/Tehran"))
+        self.assertEqual(
+            survey_deadline("jalali", 1405, 8, SURVEY_KIND_DEBUG, now, "+1h"),
+            now + timedelta(hours=1),
+        )
+        self.assertIsNone(survey_deadline("jalali", 1405, 8, SURVEY_KIND_DEBUG, now, ""))
+        self.assertEqual(
+            survey_deadline("gregorian", 2026, 10, SURVEY_KIND_PRODUCTION, now, "+2h"),
+            now + timedelta(hours=2),
+        )
+        explicit_deadline = now + timedelta(days=1)
+        self.assertEqual(
+            survey_deadline(
+                "gregorian", 2026, 10, SURVEY_KIND_PRODUCTION, now, "+1h",
+                existing_closes_at=explicit_deadline.isoformat(),
+            ),
+            explicit_deadline,
+        )
+
+    def test_admin_production_revision_uses_month_end_instead_of_one_hour(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = BotRepository(settings(tmp_path).database_path)
+            configure_runtime(repo, tmp_path, revision_collect_for="+1h")
+            bot = AdhocTelegramBot(settings(tmp_path), members(), repo, FakeTelegram())
+            now = datetime(2026, 7, 30, 18, tzinfo=ZoneInfo("Asia/Tehran"))
+            deadline = datetime(2026, 8, 1, tzinfo=now.tzinfo)
+            survey = seed_collecting_survey(
+                repo, status="pending_admin_review",
+                collect_until=(now + timedelta(hours=1)).isoformat(),
+            )
+            for member in schedule_members(members()):
+                repo.save_survey_response(
+                    survey.id, AvailabilityResponse(member.telegram_id, member.name, [3], [], True),
+                )
+            revised = bot.start_revision(survey, [1], now=now)
+            self.assertEqual(revised.closes_at, deadline.isoformat())
+            self.assertFalse(bot.collection_deadline_reached(now + timedelta(hours=2), survey=revised))
+            self.assertFalse(repo.get_survey_response(survey.id, 1).confirmed)
+            self.assertTrue(repo.get_survey_response(survey.id, 2).confirmed)
+
+    def test_cli_production_create_and_restart_use_month_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = BotRepository(settings(tmp_path).database_path)
+            configure_runtime(repo, tmp_path, calendar="jalali", survey_collect_for="+1h")
+            now = datetime(2026, 10, 21, 19, tzinfo=ZoneInfo("Asia/Tehran"))
+            with mock.patch("adhoc_assistant.telegram_bot.service.datetime", wraps=datetime) as clock:
+                clock.now.return_value = now
+                survey = create_local_survey(
+                    repo, parse_args(["--create-survey", "--target-month", "1405-08"]),
+                )
+                self.assertEqual(survey.closes_at, "2026-10-23T00:00:00+03:30")
+                self.assertTrue(handle_local_db_command(
+                    repo, settings(tmp_path), parse_args(["--restart-survey-id", survey.id]),
+                ))
+            restarted = repo.get_active_survey(SURVEY_KIND_PRODUCTION)
+            self.assertNotEqual(restarted.id, survey.id)
+            self.assertEqual(restarted.closes_at, survey.closes_at)
+
+    def test_targeted_revision_waits_for_late_start_after_failed_delivery_until_month_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = BotRepository(settings(tmp_path).database_path)
+            configure_runtime(repo, tmp_path, calendar="jalali", revision_collect_for="+1h")
+            fake = FakeTelegram()
+            bot = AdhocTelegramBot(settings(tmp_path), members(), repo, fake)
+            now = datetime(2026, 10, 21, 19, tzinfo=ZoneInfo("Asia/Tehran"))
+            deadline = datetime(2026, 10, 23, tzinfo=now.tzinfo)
+            survey = repo.create_survey(
+                survey_id="S-jalali-1405-08-offline", calendar_type="jalali", year=1405, month=8,
+                status="pending_admin_review", kind=SURVEY_KIND_PRODUCTION,
+                starts_at=now.isoformat(), closes_at=deadline.isoformat(),
+                created_by="test", participants=schedule_members(members()),
+            )
+            for member in schedule_members(members()):
+                repo.save_survey_response(
+                    survey.id, AvailabilityResponse(member.telegram_id, member.name, [3], [], True),
+                )
+            juniors = []
+            for username, telegram_id in (("junior_one", 4), ("junior_two", 5)):
+                repo.upsert_user(
+                    username=username, display_name=username, role="backend", access_level="member",
+                    telegram_id=telegram_id, schedule_level="junior",
+                )
+                juniors.append(repo.user_to_member(repo.get_user_by_username(username)))
+            original_send = fake.send_message
+
+            def send_before_start(chat_id, *args, **kwargs):
+                if chat_id == 4:
+                    raise TelegramApiError("Forbidden: bot can't initiate conversation with a user")
+                return original_send(chat_id, *args, **kwargs)
+
+            with mock.patch("adhoc_assistant.telegram_bot.service.datetime", wraps=datetime) as clock:
+                clock.now.return_value = now
+                with mock.patch.object(fake, "send_message", side_effect=send_before_start):
+                    result = bot.extend_pending_survey_revision_and_send(survey.id, juniors, [members()[0]])
+            self.assertEqual([member.telegram_id for member, _ in result["failed"]], [4])
+            self.assertEqual(repo.get_survey(survey.id).closes_at, deadline.isoformat())
+            bot.maybe_create_preview(now + timedelta(hours=2))
+            self.assertEqual(repo.get_survey(survey.id).status, "revision_requested")
+            self.assertFalse(repo.get_survey_response(survey.id, 4).confirmed)
+
+            # /start on the following evening must work without an operator retry.
+            with mock.patch("adhoc_assistant.telegram_bot.service.datetime", wraps=datetime) as clock:
+                clock.now.return_value = deadline - timedelta(hours=2)
+                bot.start_member_survey(4, {"id": 4, "username": "junior_one", "first_name": "Junior One"})
+            self.assertIsNotNone(repo.get_survey_message(survey.id, 4))
+            self.assertFalse(repo.get_survey_response(survey.id, 4).confirmed)
+            self.assertEqual(repo.get_survey(survey.id).closes_at, deadline.isoformat())
+            bot.maybe_create_preview(deadline - timedelta(seconds=1))
+            self.assertEqual(repo.get_survey(survey.id).status, "revision_requested")
+            bot.maybe_create_preview(deadline)
+            self.assertEqual(repo.get_survey(survey.id).status, "pending_admin_review")
+            self.assertTrue(repo.get_survey_response(survey.id, 4).confirmed)
+            self.assertEqual(repo.get_survey_response(survey.id, 4).mode, "full")
 
     def test_relative_survey_is_one_shot(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

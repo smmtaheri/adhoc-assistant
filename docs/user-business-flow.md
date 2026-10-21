@@ -75,6 +75,20 @@ sequenceDiagram
 
 ## Deadline Behavior
 
+- An upcoming production survey closes at local midnight on the first day of
+  the month being planned, i.e. the end of the preceding month. For example,
+  the Jalali 1405-08 survey closes at `2026-10-23T00:00:00+03:30` in Tehran.
+  Short `survey_collect_for` / `revision_collect_for` settings cannot shorten
+  this monthly window, including when an admin adds juniors and requests revisions.
+- Debug surveys retain their configured short collection/revision windows.
+  For a late production correction after the planned month has started, an
+  existing future deadline is retained; otherwise the configured correction
+  duration applies. Explicit `--set-survey-closes-at` remains an admin override.
+- Existing survey rows are not rewritten just by deploying. If an earlier
+  revision already stored a short deadline, update that survey's `closes_at`
+  while it is still editable. Changing the date alone does not reopen a closed survey.
+- Collection can finish early when all required participants confirm. Starting
+  a revision clears confirmation only for its selected participants.
 - During the collection window, only unconfirmed participants should receive
   reminders.
 - On the last day, unconfirmed participants may be mentioned in the configured

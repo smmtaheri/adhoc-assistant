@@ -237,3 +237,20 @@ Inspect the command's `sent`/`failed` counts and then `--survey-report`. If a
 Telegram delivery fails, retry only the failed usernames with
 `--resend-survey-form` while the survey is in `revision_requested`; do not
 restart/cancel the survey or request corrections for everyone.
+
+Upcoming production revisions retain the month-end deadline, regardless of
+`revision_collect_for` (e.g. `+1h` is not used for the 1405-08 survey before
+Aban starts). Debug and late production corrections can still use short windows.
+For an existing revision already shortened by older code, while it remains in
+`revision_requested`, repair only its deadline:
+
+```bash
+python -m adhoc_assistant.telegram_bot --database /path/to/adhoc_history.sqlite3 \
+  --survey-id S-jalali-1405-08-REPLACE_ME \
+  --set-survey-closes-at '2026-10-23T00:00:00+03:30'
+```
+
+This changes neither responses nor revision targets and sends no Telegram messages.
+Check the status and deadline with `--survey-report` afterward. If the revision
+already timed out, changing its deadline does not reopen it or restore answers
+that were automatically changed to fully available.

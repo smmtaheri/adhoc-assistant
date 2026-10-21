@@ -219,6 +219,11 @@ Same pipeline for both kinds (`production` | `debug`): forms, callbacks, stale h
 
 Differences:
 
+- Upcoming production surveys and their revisions close at local midnight on
+  the first day of the month being planned (the preceding month's end), even if
+  `survey_collect_for` or `revision_collect_for` is short. Debug surveys retain
+  these timed windows; late production corrections keep a future explicit
+  deadline or use the configured window after the normal month boundary.
 - Debug is created manually any time (`--survey-kind debug`) with optional `--participants` (DB users and/or local-only fake names).
 - Local-only participants are scheduled, never messaged, and do not block collection.
 - At most one non-terminal survey per kind; kinds do not overwrite each other.
