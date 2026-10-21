@@ -3846,6 +3846,109 @@ role = "frontend"
             self.assertEqual([message["chat_id"] for message in fake.messages], [2])
             self.assertIsNotNone(repo.get_survey_message(survey.id, 2))
 
+    def test_extend_pending_review_adds_juniors_and_sends_only_selected_revision_forms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bot_settings = settings(tmp_path)
+            repo = BotRepository(bot_settings.database_path)
+            configure_runtime(repo, tmp_path, revision_collect_for="+2h")
+            fake = FakeTelegram()
+            bot = AdhocTelegramBot(bot_settings, members(), repo, fake)
+            survey = seed_collecting_survey(repo, status="pending_admin_review")
+            repo.save_survey_response(
+                survey.id,
+                AvailabilityResponse(1, "Ali", [3], ["monday"], True, mode="custom"),
+            )
+            repo.save_survey_response(
+                survey.id,
+                AvailabilityResponse(2, "Sara", [4], ["tuesday"], True, mode="custom"),
+            )
+            repo.record_survey_message(survey.id, 1, 1, 101)
+
+            for username, name, telegram_id in (
+                ("junior_one", "Junior One", 4),
+                ("junior_two", "Junior Two", 5),
+            ):
+                repo.upsert_user(
+                    username=username,
+                    display_name=name,
+                    role="backend",
+                    access_level="member",
+                    telegram_id=telegram_id,
+                    active=True,
+                    participates_in_schedule=True,
+                    schedule_level="junior",
+                )
+
+            result = bot.extend_pending_survey_revision_and_send(
+                survey.id,
+                [
+                    repo.user_to_member(repo.get_user_by_username("junior_one")),
+                    repo.user_to_member(repo.get_user_by_username("junior_two")),
+                ],
+                [Member("Ali", 1, "ali_user", "backend", True)],
+            )
+
+            updated = repo.get_survey(survey.id)
+            self.assertEqual(updated.status, "revision_requested")
+            self.assertEqual(repo.get_monthly_run("gregorian", 2026, 8)["status"], "revision_requested")
+            self.assertEqual(repo.get_revision_allowlist(updated), [1, 4, 5])
+            self.assertEqual(
+                sorted(member.telegram_id for member in repo.list_survey_participants(survey.id)),
+                [1, 2, 4, 5],
+            )
+            self.assertEqual(
+                [member.telegram_id for member in result["revision_targets"]],
+                [1, 4, 5],
+            )
+            self.assertEqual([message["chat_id"] for message in fake.messages], [1, 4, 5])
+            self.assertEqual(len(fake.photos), 0)
+            self.assertEqual([member.telegram_id for member in result["sent"]], [1, 4, 5])
+
+            ali_response = repo.get_survey_response(survey.id, 1)
+            sara_response = repo.get_survey_response(survey.id, 2)
+            self.assertEqual(ali_response.unavailable_days, [3])
+            self.assertEqual(ali_response.unavailable_weekdays, ["monday"])
+            self.assertFalse(ali_response.confirmed)
+            self.assertEqual(sara_response.unavailable_days, [4])
+            self.assertEqual(sara_response.unavailable_weekdays, ["tuesday"])
+            self.assertTrue(sara_response.confirmed)
+            for telegram_id in (4, 5):
+                junior_response = repo.get_survey_response(survey.id, telegram_id)
+                self.assertEqual(junior_response.unavailable_days, [])
+                self.assertEqual(junior_response.unavailable_weekdays, [])
+                self.assertFalse(junior_response.confirmed)
+
+    def test_extend_pending_review_rejects_junior_without_telegram_id_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bot_settings = settings(tmp_path)
+            repo = BotRepository(bot_settings.database_path)
+            configure_runtime(repo, tmp_path)
+            fake = FakeTelegram()
+            bot = AdhocTelegramBot(bot_settings, members(), repo, fake)
+            survey = seed_collecting_survey(repo, status="pending_admin_review")
+            repo.upsert_user(
+                username="unbound_junior",
+                display_name="Unbound Junior",
+                role="backend",
+                access_level="member",
+                active=True,
+                participates_in_schedule=True,
+                schedule_level="junior",
+            )
+
+            with self.assertRaisesRegex(ValueError, "no registered Telegram ID"):
+                bot.extend_pending_survey_revision_and_send(
+                    survey.id,
+                    [repo.user_to_member(repo.get_user_by_username("unbound_junior"))],
+                    [Member("Ali", 1, "ali_user", "backend", True)],
+                )
+
+            self.assertEqual(repo.get_survey(survey.id).status, "pending_admin_review")
+            self.assertEqual(len(repo.list_survey_participants(survey.id)), 2)
+            self.assertEqual(fake.messages, [])
+
     def test_add_survey_participants_sends_only_new_members(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -4354,7 +4457,7 @@ role = "frontend"
                 month=8,
                 status="publishing",
                 starts_at="2026-07-17T09:00:00+03:30",
-                closes_at="2026-08-01T00:00:00+03:30",
+                closes_at=(datetime.now(ZoneInfo("Asia/Tehran")) + timedelta(days=1)).isoformat(),
                 created_by="test",
                 participants=schedule_members(members()),
                 kind=SURVEY_KIND_PRODUCTION,
@@ -4632,6 +4735,21 @@ role = "frontend"
         create_only = parse_args(["--create-survey"])
         self.assertIsNone(create_only.survey_kind)
         self.assertEqual(resolve_cli_survey_kind(create_only), SURVEY_KIND_PRODUCTION)
+
+    def test_targeted_revision_cli_arguments_parse(self) -> None:
+        args = parse_args(
+            [
+                "--extend-survey-revision",
+                "S-jalali-1405-08-example",
+                "--participants",
+                "elektito,Mahdimlv",
+                "--revise-participants",
+                "milade3013",
+            ]
+        )
+        self.assertEqual(args.extend_survey_revision, "S-jalali-1405-08-example")
+        self.assertEqual(args.participants, "elektito,Mahdimlv")
+        self.assertEqual(args.revise_participants, "milade3013")
 
     def test_create_local_survey_uses_debug_default_for_direct_preview(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -154,12 +154,27 @@ For schedule fairness and coverage rules, see
 | SQLite `bot_state.runtime_settings` | Bot name/username/id, Telegram token, timezone, calendar, survey policy, reminder time, poll interval, output dir, holidays, optional target month |
 | SQLite `bot_state.telegram_destination` | Group chat id + topic id |
 | SQLite `bot_users` | Members/admins, schedule participation |
-| SQLite surveys / schedule_entries / daily_reminders | Active survey lifecycle and reminders |
+| SQLite surveys / schedule_entries / monthly_workload / daily_reminders | Survey lifecycle, published assignments, monthly fairness scores, and reminders |
 | `adhoc_config.toml` | **Only** the legacy `main.py` schedule CLI — not used by the Telegram bot |
 
 There is no `bot_config.toml`. Missing or incomplete `runtime_settings` makes the bot fail with a clear CLI hint.
 
 ### Users and admins
+
+Users can have a persistent `schedule_level` of `normal` or `junior`. Juniors are
+never backups and have at most one main assignment per Saturday-Friday week.
+See [offline validation and user management](docs/local-planning-checks.md) before
+deploying the history/fairness and junior-policy changes. Policy updates apply to
+the next preview build and do not rewrite the published daily reminder schedule.
+
+Published monthly reports show a workload score and order members from highest
+to lowest score. Individual schedule messages include each normal member's
+rank; junior scores are shown without placing them in the normal-member ranking.
+The score and its component counts are stored in `monthly_workload`.
+The planner targets the normal-team mean adjusted for recent historical
+surplus/deficit, with zero-sum compensation capped at 20% of that mean. It
+balances main, backup and onboarding duties across the whole month; preview
+stats expose each normal member's target and historical correction for audit.
 
 Send a custom text message to the configured Telegram group or topic:
 

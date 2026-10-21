@@ -30,7 +30,8 @@ from adhoc_assistant.exporters import (
     localized_month_title,
 )
 from adhoc_assistant.scheduler import build_schedule, is_available, month_workdays, stats_to_plain_dict
-from adhoc_assistant.storage import load_history_from_db, save_month_to_db
+from adhoc_assistant.storage import save_month_to_db
+from adhoc_assistant.planning_history import load_planning_history
 from adhoc_assistant.telegram_bot.access import (
     access_denied_message,
     resolve_allowlisted_member,
@@ -76,6 +77,9 @@ logger = logging.getLogger(__name__)
 SERVICE_TEXTS = {
     "en": {
         "monthly_summary": "Monthly summary:",
+        "junior_support_line": "{name}: junior support {count}",
+        "workload_line_normal": "Workload: {score}/10 | rank {rank}/{population} (1 = lightest)",
+        "workload_line_junior": "Workload: {score}/10 | junior (not ranked with regular members)",
         "thursday": "Thursday",
         "summary_line": "{name}: main {main}, backup {backup}, total {total}, {thursday} {thursday_count}",
         "schedule_caption": "Adhoc schedule - {month}",
@@ -135,6 +139,9 @@ SERVICE_TEXTS = {
         "review_warning_availability_fairness_risk": "Availability fairness risk: {details}. The bot may not be able to build a fair schedule. Use Request corrections to resend their forms, or approve if this is expected.",
         "thursday_unavailability_detail": "{name} marked {unavailable}/{thursdays} Thursdays as unavailable",
         "review_warning_thursday_unavailability": "Thursday availability warning: {details}. Review these responses before approving.",
+        "review_warning_thursday_fairness": "The {window}-month Thursday fairness requirement was not met for: {names}. Check their Thursday availability and team capacity.",
+        "review_warning_repeated_thursday": "{name} has {count} Thursday main assignments. A complete assignment without repetition is infeasible with the current availability and junior limits.",
+        "review_warning_history": "History needs review: {details}",
         "survey_start_delivery_failed": "Availability survey started, but these members could not be messaged:\n{members}",
         "preview_delivery_failed": "Preview was saved for review, but delivery failed for:\n{errors}",
         "preview_delivery_no_admin": "Preview saved but no admin could be reached: {errors}",
@@ -156,6 +163,9 @@ SERVICE_TEXTS = {
     },
     "fa": {
         "monthly_summary": "خلاصه‌ی ماهانه:",
+        "junior_support_line": "{name}: پشتیبانی جونیورها {count} بار",
+        "workload_line_normal": "لود کاری: {score} از ۱۰ | رتبه {rank} از {population} (۱ کمترین لود)",
+        "workload_line_junior": "لود کاری: {score} از ۱۰ | جونیور (در رتبه‌بندی اعضای نرمال نیست)",
         "thursday": "پنجشنبه",
         "summary_line": "{name}: اصلی {main}، پشتیبان {backup}، مجموع {total}، {thursday} {thursday_count}",
         "schedule_caption": "برنامه‌ی ادهاک {month}",
@@ -215,6 +225,9 @@ SERVICE_TEXTS = {
         "review_warning_availability_fairness_risk": "ریسک عدالت دسترسی: {details}. ممکن است بات نتواند برنامه را منصفانه بچیند. اگر لازم است درخواست اصلاح بفرست، یا اگر قابل قبول است تایید کن.",
         "thursday_unavailability_detail": "{name}: {unavailable} مورد از {thursdays} پنجشنبه را عدم دسترسی زده است",
         "review_warning_thursday_unavailability": "هشدار عدم دسترسی پنجشنبه: {details}. لطفاً قبل از تایید، پاسخ این افراد را بررسی کنید.",
+        "review_warning_thursday_fairness": "قاعدهٔ عدالت پنجشنبه در بازهٔ {window}ماهه برای این افراد رعایت نشد: {names}. دسترسی پنجشنبه و ظرفیت پوشش را بررسی کنید.",
+        "review_warning_repeated_thursday": "{name}، {count} بار اصلی پنجشنبه شده است. با دسترسی فعلی افراد و سقف جونیورها، پوشش کامل بدون تکرار ممکن نیست.",
+        "review_warning_history": "سابقه نیاز به بررسی دارد: {details}",
         "survey_start_delivery_failed": "نظرسنجی دسترسی شروع شد، ولی به این افراد نمی‌شود پیام داد:\n{members}",
         "preview_delivery_failed": "پیش‌نمایش برای بررسی ذخیره شد، ولی ارسال به این ادمین‌ها ناموفق بود:\n{errors}",
         "preview_delivery_no_admin": "پیش‌نمایش ذخیره شد ولی هیچ ادمینی قابل دسترس نبود: {errors}",
@@ -295,6 +308,7 @@ SERVICE_TEXTS = {
         "review_warning_availability_fairness_risk": "مخاطر عدالة التوافر: {details}. قد لا يستطيع البوت بناء جدول عادل. أرسل طلب تعديل إذا لزم، أو اعتمد إذا كان هذا متوقعا.",
         "thursday_unavailability_detail": "{name}: سجّل عدم التوفر في {unavailable} من أصل {thursdays} أيام خميس",
         "review_warning_thursday_unavailability": "تحذير توافر يوم الخميس: {details}. راجع هذه الردود قبل الاعتماد.",
+        "review_warning_thursday_fairness": "لم تتحقق قاعدة عدالة الخميس خلال {window} أشهر لهؤلاء الأعضاء: {names}. راجع التوافر وسعة التغطية.",
         "survey_start_delivery_failed": "بدأ استبيان التوافر، لكن تعذرت مراسلة هؤلاء الأعضاء:\n{members}",
         "preview_delivery_failed": "تم حفظ المعاينة للمراجعة، لكن فشل الإرسال إلى:\n{errors}",
         "preview_delivery_no_admin": "تم حفظ المعاينة لكن لا يمكن الوصول إلى أي مسؤول: {errors}",
@@ -375,6 +389,7 @@ SERVICE_TEXTS = {
         "review_warning_availability_fairness_risk": "Риск справедливости доступности: {details}. Бот может не построить справедливый график. Отправьте запрос правок или утвердите, если это ожидаемо.",
         "thursday_unavailability_detail": "{name}: недоступен {unavailable} из {thursdays} четвергов",
         "review_warning_thursday_unavailability": "Предупреждение о доступности по четвергам: {details}. Проверьте эти ответы перед утверждением.",
+        "review_warning_thursday_fairness": "Правило распределения четвергов за {window} мес. не выполнено для: {names}. Проверьте доступность и возможности команды.",
         "survey_start_delivery_failed": "Опрос доступности начался, но этим участникам не удалось отправить сообщение:\n{members}",
         "preview_delivery_failed": "Превью сохранено для проверки, но доставка не удалась для:\n{errors}",
         "preview_delivery_no_admin": "Превью сохранено, но ни один администратор недоступен: {errors}",
@@ -399,7 +414,9 @@ SERVICE_TEXTS = {
 
 def service_text(key: str, language: str | None, calendar_type: str, **values) -> str:
     lang = normalize_language(language, calendar_type)
-    template = SERVICE_TEXTS[lang][key]
+    template = SERVICE_TEXTS[lang].get(key, SERVICE_TEXTS["en"].get(key))
+    if template is None:
+        raise KeyError(key)
     return template.format(**values)
 
 STATUS_SCHEDULED = "scheduled"
@@ -512,6 +529,8 @@ def review_warning_text(
         )
     if "available" in values and isinstance(values["available"], list):
         values["available"] = format_names(values["available"], calendar_type, language)
+    if "names" in values and isinstance(values["names"], list):
+        values["names"] = format_names(values["names"], calendar_type, language)
     if "risks" in values and isinstance(values["risks"], list):
         values["details"] = format_names(
             [
@@ -1121,6 +1140,7 @@ def build_schedule_config(
             {
                 "name": schedule_person_key(member),
                 "role": member.role,
+                "schedule_level": member.schedule_level,
                 "unavailable_dates": sorted(unavailable_dates),
                 "unavailable_weekdays": sorted(response.unavailable_weekdays),
             }
@@ -1184,6 +1204,7 @@ def build_review_report(
     calendar_type: str,
     year: int,
     month: int,
+    thursday_fairness: dict | None = None,
 ) -> dict:
     active = schedule_members(members)
     member_responses = {
@@ -1262,16 +1283,17 @@ def build_review_report(
         )
 
     plain_stats = stats_to_plain_dict(stats)
-    main_counts = [values["main_count"] for values in plain_stats.values()]
+    normal_keys = {schedule_person_key(member) for member in active if member.schedule_level == "normal"}
+    main_counts = [values["main_count"] for key, values in plain_stats.items() if key in normal_keys]
     main_spread = max(main_counts) - min(main_counts) if main_counts else 0
     if main_spread > MAIN_IMBALANCE_THRESHOLD:
         min_main = min(main_counts)
         max_main = max(main_counts)
         overloaded = [
-            name for name, values in plain_stats.items() if values["main_count"] == max_main
+            name for name, values in plain_stats.items() if name in normal_keys and values["main_count"] == max_main
         ]
         underloaded = [
-            name for name, values in plain_stats.items() if values["main_count"] == min_main
+            name for name, values in plain_stats.items() if name in normal_keys and values["main_count"] == min_main
         ]
         add_review_warning(
             warnings,
@@ -1293,6 +1315,14 @@ def build_review_report(
         )
         for member in active
     ]
+    for key, values in plain_stats.items():
+        if values.get("thursday_main_count", 0) > 1:
+            add_review_warning(
+                warnings, warning_items, calendar_type,
+                "review_warning_repeated_thursday",
+                name=member_by_key[key].name,
+                count=values["thursday_main_count"],
+            )
     thursday_workdays = [
         workday
         for workday in month_workdays(year, month, calendar_type)
@@ -1329,6 +1359,22 @@ def build_review_report(
             thursday_risks=thursday_unavailability_risks,
         )
 
+    fairness = thursday_fairness or {}
+    unmet_thursday_names = sorted(
+        member_by_key[name].name
+        for name in fairness.get("due_names", [])
+        if name in member_by_key and plain_stats.get(name, {}).get("thursday_count", 0) == 0
+    )
+    if unmet_thursday_names:
+        add_review_warning(
+            warnings,
+            warning_items,
+            calendar_type,
+            "review_warning_thursday_fairness",
+            window=fairness.get("window_months", 2),
+            names=unmet_thursday_names,
+        )
+
     average_unavailable = (
         sum(item["unavailable_count"] for item in availability) / len(availability)
         if availability
@@ -1349,7 +1395,7 @@ def build_review_report(
             and unavailable_ratio >= HIGH_UNAVAILABLE_RATIO
         )
         fairness_blocker = (
-            item["available_count"] < expected_main_floor
+            (item["available_count"] < expected_main_floor and member_by_id[item["telegram_id"]].schedule_level != "junior")
             or unavailable_ratio >= FAIRNESS_RISK_UNAVAILABLE_RATIO
         )
         if high_unavailable or fairness_blocker:
@@ -1382,6 +1428,8 @@ def build_review_report(
         "status": status,
         "coverage_warnings": coverage_warnings,
         "thursday_unavailability_risks": thursday_unavailability_risks,
+        "thursday_fairness_unmet_names": unmet_thursday_names,
+        "thursday_fairness_window_months": fairness.get("window_months"),
         "availability_fairness_risks": availability_fairness_risks,
         "warnings": warnings,
         "warning_items": warning_items,
@@ -1439,9 +1487,20 @@ def review_text(review: dict, calendar_type: str, language: str | None = None) -
 
 
 def summary_text(stats: dict, calendar_type: str, language: str | None = None) -> str:
+    from adhoc_assistant.workload import rank_workloads, workload_index
+
     thursday = service_text("thursday", language, calendar_type)
     lines = [service_text("monthly_summary", language, calendar_type)]
-    for name, values in sorted(stats_to_plain_dict(stats).items()):
+    plain_stats = rank_workloads(stats_to_plain_dict(stats))
+    ordered = sorted(
+        plain_stats.items(),
+        key=lambda item: (
+            1 if item[1]["schedule_level"] == "junior" else 0,
+            item[1]["workload_score"],
+            item[0].casefold(),
+        ),
+    )
+    for name, values in ordered:
         lines.append(
             service_text(
                 "summary_line",
@@ -1455,6 +1514,22 @@ def summary_text(stats: dict, calendar_type: str, language: str | None = None) -
                 thursday_count=values["thursday_count"],
             )
         )
+        if values["junior_backup_count"]:
+            lines.append(service_text(
+                "junior_support_line", language, calendar_type,
+                name=name, count=values["junior_backup_count"],
+            ))
+        if values["schedule_level"] == "junior":
+            workload_key = "workload_line_junior"
+            workload_values = {"score": f"{workload_index(values['workload_score']):.1f}"}
+        else:
+            workload_key = "workload_line_normal"
+            workload_values = {
+                "score": f"{workload_index(values['workload_score']):.1f}",
+                "rank": values["workload_rank"],
+                "population": values["workload_rank_population"],
+            }
+        lines.append(service_text(workload_key, language, calendar_type, **workload_values))
     return "\n".join(lines)
 
 
@@ -1586,14 +1661,15 @@ def assignment_summary_message(
     survey: Survey,
     schedule: list[dict],
     language: str | None = None,
+    stats: dict | None = None,
 ) -> str:
     main_days = []
     backup_days = []
     for item in schedule:
         label = f"{item['date']} ({item['weekday']})"
-        if item.get("main") == member.name:
+        if item.get("main_key", item.get("main")) in {schedule_person_key(member), member.name}:
             main_days.append(label)
-        if item.get("backup") == member.name:
+        if item.get("backup_key", item.get("backup")) in {schedule_person_key(member), member.name}:
             backup_days.append(label)
 
     lines = [
@@ -1616,6 +1692,23 @@ def assignment_summary_message(
             count=len(main_days) + len(backup_days),
         )
     )
+    if stats:
+        from adhoc_assistant.workload import rank_workloads, workload_index
+
+        ranked = rank_workloads(stats)
+        values = ranked.get(schedule_person_key(member)) or ranked.get(member.name)
+        if values:
+            if values["schedule_level"] == "junior":
+                lines.append(service_text(
+                    "workload_line_junior", language, survey.calendar_type,
+                    score=f"{workload_index(values['workload_score']):.1f}",
+                ))
+            else:
+                lines.append(service_text(
+                    "workload_line_normal", language, survey.calendar_type,
+                    score=f"{workload_index(values['workload_score']):.1f}", rank=values["workload_rank"],
+                    population=values["workload_rank_population"],
+                ))
     return "\n".join(lines)
 
 
@@ -1650,6 +1743,8 @@ def relabel_schedule_outputs(
             **item,
             "main_color_index": color_by_key.get(item["main"]),
             "backup_color_index": color_by_key.get(item["backup"]),
+            "main_key": item.get("main_key", item["main"]),
+            "backup_key": item.get("backup_key", item["backup"]),
             "main": relabel_name(item["main"]),
             "backup": relabel_name(item["backup"]),
         }
@@ -2342,6 +2437,93 @@ class AdhocTelegramBot:
                 continue
             try:
                 self.send_or_edit_member_invite(survey, member)
+            except TelegramApiError as exc:
+                result["failed"].append((member, exc))
+            else:
+                result["sent"].append(member)
+        return result
+
+    def extend_pending_survey_revision_and_send(
+        self,
+        survey_id: str,
+        new_participants: list[Member],
+        existing_revision_members: list[Member],
+    ) -> dict:
+        """Add junior participants to a review-pending survey and request only
+        their and selected existing members' revised responses.
+
+        Repository changes are atomic; Telegram delivery happens afterward. A
+        delivery failure leaves the revision open and can be retried with
+        --resend-survey-form.
+        """
+        survey = self.repo.get_survey(survey_id)
+        if survey is None:
+            raise ValueError(f"Survey not found: {survey_id}")
+        if survey.kind != SURVEY_KIND_PRODUCTION:
+            raise ValueError("This operation is only allowed for production surveys.")
+        if survey.status != STATUS_PENDING_ADMIN_REVIEW:
+            raise ValueError(
+                f"Can only extend a survey in pending_admin_review; "
+                f"{survey.id} status={survey.status}."
+            )
+        if not existing_revision_members:
+            raise ValueError("--revise-participants is required and cannot be empty.")
+
+        current_participants = {
+            member.telegram_id: member
+            for member in self.repo.list_survey_participants(survey.id)
+        }
+        selected_existing: list[Member] = []
+        seen_existing_ids: set[int] = set()
+        for requested in existing_revision_members:
+            requested_id = stable_participant_id(requested)
+            if requested_id in seen_existing_ids:
+                raise ValueError(f"Duplicate existing revision target: {requested_id}.")
+            seen_existing_ids.add(requested_id)
+            member = current_participants.get(requested_id)
+            if member is None:
+                raise ValueError(
+                    f"Revision target is not in survey {survey.id}: "
+                    f"@{normalize_username(requested.username) or requested.name}."
+                )
+            if not can_receive_telegram_messages(member):
+                raise ValueError(
+                    f"Revision target @{normalize_username(member.username)} "
+                    "has no registered Telegram ID."
+                )
+            selected_existing.append(member)
+
+        runtime = self.runtime
+        now = datetime.now(ZoneInfo(self.timezone_name))
+        deadline = self.deadline_at(runtime.revision_collect_for, now)
+        closes_at = deadline.isoformat() if deadline else ""
+        added = self.repo.extend_pending_survey_revision(
+            survey.id,
+            new_participants,
+            [member.telegram_id for member in selected_existing],
+            closes_at=closes_at,
+        )
+        updated_survey = self.repo.get_survey(survey.id)
+        if updated_survey is None:
+            raise RuntimeError(f"Survey disappeared after revision update: {survey.id}")
+
+        result = {
+            "added": added,
+            "revision_targets": [*selected_existing, *added],
+            "sent": [],
+            "not_messageable": [],
+            "failed": [],
+        }
+        for member in result["revision_targets"]:
+            response = response_for_survey_member(self.repo, survey.id, member)
+            response.confirmed = False
+            try:
+                self.send_or_edit_member_form(
+                    updated_survey,
+                    member,
+                    response,
+                    force_new_message=True,
+                )
             except TelegramApiError as exc:
                 result["failed"].append((member, exc))
             else:
@@ -3309,6 +3491,12 @@ class AdhocTelegramBot:
                     month=f"{month:02d}",
                 )
             )
+        if survey.status not in PREVIEW_SOURCE_STATUSES:
+            raise RuntimeError(service_text(
+                "cannot_create_preview_status", self.language, survey.calendar_type,
+                status=survey_status_label(survey.status, self.language, survey.calendar_type),
+                survey_id=survey.id,
+            ))
         base_config = {
             "calendar": survey.calendar_type,
             "year": survey.year,
@@ -3324,7 +3512,7 @@ class AdhocTelegramBot:
                 None,
             ),
         }
-        participants = self.repo.list_survey_participants(survey.id)
+        participants = self.repo.planning_participants(survey.id)
         responses = self.responses_with_survey_defaults(
             self.responses_for_survey(survey),
             participants,
@@ -3337,13 +3525,17 @@ class AdhocTelegramBot:
             year=survey.year,
             month=survey.month,
         )
-        history = load_history_from_db(
-            self.settings.database_path,
-            target_year=survey.year,
-            target_month=survey.month,
-            people_names=[schedule_person_key(member) for member in schedule_members(participants)],
+        context = load_planning_history(
+            self.settings.database_path, survey.year, survey.month, survey.calendar_type,
+            self.repo.list_members(active_only=False) + participants,
+            current_members=participants,
         )
-        schedule, stats = build_schedule(schedule_config, db_history=history)
+        schedule_config["prior_assignments"] = context["prior_assignments"]
+        for key in ("junior_support_pairs", "last_junior_support", "last_junior_backup"):
+            schedule_config[key] = context[key]
+        schedule_config["thursday_fairness"] = context["thursday_fairness"]
+        schedule, stats = build_schedule(schedule_config, db_history=context["history"])
+        canonical_stats = stats_to_plain_dict(stats)
         review = build_review_report(
             schedule=schedule,
             stats=stats,
@@ -3352,7 +3544,17 @@ class AdhocTelegramBot:
             calendar_type=survey.calendar_type,
             year=survey.year,
             month=survey.month,
+            thursday_fairness=context["thursday_fairness"],
         )
+        review["history_window_months"] = 3
+        review["history_adjustments"] = context["history"]
+        review["history_warnings"] = context["warnings"]
+        if context["warnings"]:
+            add_review_warning(
+                review["warnings"], review["warning_items"], survey.calendar_type,
+                "review_warning_history", details="; ".join(context["warnings"]),
+            )
+            review["status"] = "needs_review"
         schedule, stats, review = relabel_schedule_outputs(
             self.repo,
             schedule=schedule,
@@ -3409,7 +3611,7 @@ class AdhocTelegramBot:
             preview_sent_at=utc_now(),
             image_path=str(image_path),
             schedule_json=json.dumps(schedule),
-            stats_json=json.dumps(stats),
+            stats_json=json.dumps(canonical_stats),
             review_json=json.dumps(review),
         ):
             current = self.repo.get_survey(survey.id)
@@ -3427,6 +3629,7 @@ class AdhocTelegramBot:
                 )
             )
         survey = self.repo.get_survey(survey.id) or survey
+        self.repo.snapshot_schedule_levels(survey.id, participants)
         # Preview ends any revision window; allowlist is no longer needed.
         self.repo.clear_revision_allowlist(survey.kind)
 
@@ -3845,6 +4048,7 @@ class AdhocTelegramBot:
         if not survey.schedule_json:
             return
         schedule = json.loads(survey.schedule_json)
+        stats = json.loads(survey.stats_json or "{}")
         for member in self.repo.list_survey_participants(survey.id):
             if not can_receive_telegram_messages(member):
                 continue
@@ -3856,6 +4060,7 @@ class AdhocTelegramBot:
                         survey,
                         schedule,
                         language=self.language,
+                        stats=stats,
                     ),
                 )
             except TelegramApiError as exc:
@@ -4421,6 +4626,7 @@ def activate_survey_schedule(repo: BotRepository, settings: InfraSettings, surve
         survey.month,
         schedule,
         stats,
+        calendar_type=survey.calendar_type,
     )
     repo.set_active_schedule_source(survey.year, survey.month)
 
@@ -4496,6 +4702,7 @@ def handle_user_admin_command(repo: BotRepository, args: argparse.Namespace) -> 
             ("--upsert-user", args.upsert_user),
             ("--deactivate-user", args.deactivate_user),
             ("--delete-user", args.delete_user),
+            ("--set-user-schedule-level", getattr(args, "set_user_schedule_level", None)),
         )
         if value
     ]
@@ -4503,6 +4710,15 @@ def handle_user_admin_command(repo: BotRepository, args: argparse.Namespace) -> 
         raise SystemExit(
             "Use only one user command at a time: " + ", ".join(requested_user_actions)
         )
+
+    if getattr(args, "set_user_schedule_level", None):
+        level = getattr(args, "user_schedule_level", None)
+        if level is None:
+            raise SystemExit("--user-schedule-level is required with --set-user-schedule-level.")
+        if not repo.set_user_schedule_level(args.set_user_schedule_level, level):
+            raise SystemExit(f"User not found: @{normalize_username(args.set_user_schedule_level)}")
+        print(f"Scheduling level saved: @{normalize_username(args.set_user_schedule_level)} | {level}")
+        return True
 
     if args.deactivate_user:
         username = normalize_username(args.deactivate_user)
@@ -4533,6 +4749,7 @@ def handle_user_admin_command(repo: BotRepository, args: argparse.Namespace) -> 
             active=not args.user_inactive,
             participates_in_schedule=participates_in_schedule,
             telegram_id=args.user_telegram_id,
+            schedule_level=getattr(args, "user_schedule_level", None),
         )
         print(
             "User saved: "
@@ -4552,7 +4769,7 @@ def handle_user_admin_command(repo: BotRepository, args: argparse.Namespace) -> 
             participant = "schedule" if user.participates_in_schedule else "manager-only"
             print(
                 f"@{user.username} | {user.name} | {user.role or '-'} | "
-                f"{user.access_level} | {participant} | {active} | {telegram_id}"
+                f"{user.access_level} | {participant} | {active} | {telegram_id} | {user.schedule_level}"
             )
         return True
 
@@ -4733,6 +4950,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Display name for --upsert-user.",
     )
     parser.add_argument(
+        "--user-schedule-level", choices=["normal", "junior"],
+        help="Scheduling policy: junior has at most one main per Saturday-Friday week and no backup. Defaults to normal for a new user; preserves existing level when omitted.",
+    )
+    parser.add_argument(
+        "--set-user-schedule-level", metavar="USERNAME",
+        help="Change only a user's scheduling level with --user-schedule-level. Applied on the next preview build; live schedules are not changed.",
+    )
+    parser.add_argument(
         "--user-role",
         default="",
         help="Team role for --upsert-user, e.g. backend or frontend.",
@@ -4793,7 +5018,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--participants",
-        help="Comma-separated usernames/display names/local-only names for --create-survey.",
+        help=(
+            "Comma-separated usernames/display names for --create-survey, "
+            "--add-survey-participants, --resend-survey-form, or "
+            "--extend-survey-revision."
+        ),
     )
     parser.add_argument(
         "--send-now",
@@ -4853,6 +5082,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Allow --participants to edit an existing editable survey again, "
             "then send each of them a fresh form."
+        ),
+    )
+    parser.add_argument(
+        "--extend-survey-revision",
+        help=(
+            "For a production survey in pending_admin_review, atomically add "
+            "junior users from --participants and start a revision only for them "
+            "plus --revise-participants."
+        ),
+    )
+    parser.add_argument(
+        "--revise-participants",
+        help=(
+            "Comma-separated existing survey participants who should receive a "
+            "fresh form with --extend-survey-revision."
         ),
     )
     parser.add_argument(
@@ -5116,7 +5360,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=90,
         help="Retention window for --cleanup-telegram-updates. Default: 90.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.user_schedule_level is not None and not (args.upsert_user or args.set_user_schedule_level):
+        parser.error("--user-schedule-level requires --upsert-user or --set-user-schedule-level")
+    return args
 
 
 def print_runtime_settings(repo: BotRepository) -> None:
@@ -5711,8 +5958,62 @@ def main() -> None:
     bot = build_bot(
         settings,
         repo,
-        require_export_support=not bool(args.add_survey_participants or args.resend_survey_form),
+        require_export_support=not bool(
+            args.add_survey_participants
+            or args.resend_survey_form
+            or args.extend_survey_revision
+        ),
     )
+    if args.extend_survey_revision:
+        conflicting_actions = [
+            flag
+            for flag, enabled in (
+                ("--create-survey", args.create_survey),
+                ("--send-now", args.send_now),
+                ("--direct-preview", args.direct_preview),
+                ("--publish-now", args.publish_now),
+                ("--send-survey-id", bool(args.send_survey_id)),
+                ("--add-survey-participants", bool(args.add_survey_participants)),
+                ("--remove-survey-participants", bool(args.remove_survey_participants)),
+                ("--resend-survey-form", bool(args.resend_survey_form)),
+                ("--force-preview", args.force_preview),
+            )
+            if enabled
+        ]
+        if conflicting_actions:
+            raise SystemExit(
+                "--extend-survey-revision cannot be combined with: "
+                + ", ".join(conflicting_actions)
+            )
+        if not args.participants:
+            raise SystemExit("--participants is required with --extend-survey-revision.")
+        if not args.revise_participants:
+            raise SystemExit(
+                "--revise-participants is required with --extend-survey-revision."
+            )
+        new_participants = parse_survey_participants(args.participants, repo)
+        existing_revision_members = parse_survey_participants(
+            args.revise_participants,
+            repo,
+        )
+        try:
+            result = bot.extend_pending_survey_revision_and_send(
+                args.extend_survey_revision,
+                new_participants,
+                existing_revision_members,
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"Survey revision started: {args.extend_survey_revision}")
+        print(f"  added_juniors={len(result['added'])}")
+        print(f"  revision_targets={len(result['revision_targets'])}")
+        print(f"  sent={len(result['sent'])}")
+        print(f"  failed={len(result['failed'])}")
+        for member in result["sent"]:
+            print(f"  sent: {member.name} (@{normalize_username(member.username)})")
+        for member, exc in result["failed"]:
+            print(f"  failed: {member.name} (@{normalize_username(member.username)}): {exc}")
+        return
     if args.create_survey and args.send_now:
         survey = create_local_survey(repo, args)
         bot.send_survey_by_id(survey.id)

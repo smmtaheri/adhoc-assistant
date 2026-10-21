@@ -66,14 +66,6 @@ PERSIAN_WEEKDAY_ALIASES = {
 VALID_WEEKDAYS = {name.lower() for name in WEEKDAY_NAMES.values()}
 
 SCORE_WEIGHTS = {
-    "current_main": 20,
-    "history_main": 5,
-    "current_backup": 10,
-    "history_backup": 3,
-    "current_total": 5,
-    "history_total": 2,
-    "current_thursday": 30,
-    "history_thursday": 10,
     "consecutive_main": 100,
     "same_weekday": 4,
 }

@@ -12,9 +12,11 @@ from .exporters import (
     print_terminal_calendar,
     write_schedule_csv,
 )
-from .scheduler import build_schedule
-from .storage import load_history_from_db, save_month_to_db
+from .scheduler import build_schedule, stats_to_plain_dict
+from .storage import save_month_to_db
+from .planning_history import load_planning_history
 from .telegram_bot.repository import BotRepository, schedule_person_key
+from .telegram_bot.settings import Member
 
 
 def parse_args() -> argparse.Namespace:
@@ -86,6 +88,7 @@ def main() -> None:
             {
                 "name": member.name,
                 "role": member.role,
+                "schedule_level": member.schedule_level,
                 "unavailable_dates": [],
                 "unavailable_weekdays": [],
             }
@@ -97,17 +100,40 @@ def main() -> None:
                 "Add users with python -m adhoc_assistant.telegram_bot --upsert-user first."
             )
 
-    people_names = [person["name"] for person in config["people"]]
-    db_history = {}
-    if not args.no_db_history:
-        db_history = load_history_from_db(
-            db_path=db_path,
-            target_year=config["year"],
-            target_month=config["month"],
-            people_names=people_names,
-        )
+    members_by_name = {member.name: member for member in database_members}
+    members_by_name.update({schedule_person_key(member): member for member in database_members})
+    labels = {}
+    aliases = {}
+    identities = repository.list_members(active_only=False)
+    policy_members = []
+    for person in config["people"]:
+        old_name = person["name"]
+        member = members_by_name.get(old_name)
+        if member:
+            person["name"] = schedule_person_key(member)
+            person["schedule_level"] = member.schedule_level
+        else:
+            member = Member(old_name, -1, "", person.get("role", ""), True,
+                            schedule_level=person.get("schedule_level", "normal"))
+            identities.append(member)
+        policy_members.append(member)
+        aliases[old_name] = person["name"]
+        labels[person["name"]] = member.name
+    config["history"] = {aliases.get(key, key): value for key, value in config.get("history", {}).items()}
+    context = load_planning_history(
+        db_path, config["year"], config["month"], config["calendar"], identities,
+        current_members=policy_members,
+    )
+    config["prior_assignments"] = context["prior_assignments"]
+    config["thursday_fairness"] = context["thursday_fairness"]
+    for key in ("junior_support_pairs", "last_junior_support", "last_junior_backup"):
+        config[key] = context[key]
+    db_history = {} if args.no_db_history else context["history"]
+    for warning in context["warnings"]:
+        print(f"History needs review: {warning}")
 
     schedule, stats = build_schedule(config, db_history=db_history)
+    canonical_stats = stats_to_plain_dict(stats)
 
     members_by_name = {member.name: member for member in database_members}
     color_key_by_name = {}
@@ -126,9 +152,14 @@ def main() -> None:
             **item,
             "main_color_index": color_by_name.get(item["main"]),
             "backup_color_index": color_by_name.get(item["backup"]),
+            "main_key": item["main"],
+            "backup_key": item["backup"],
+            "main": labels.get(item["main"], item["main"]),
+            "backup": labels.get(item["backup"], item["backup"]),
         }
         for item in schedule
     ]
+    stats = {labels.get(key, key): value for key, value in canonical_stats.items()}
 
     print_terminal_calendar(
         schedule,
@@ -171,6 +202,7 @@ def main() -> None:
             year=config["year"],
             month=config["month"],
             schedule=schedule,
-            stats=stats,
+            stats=canonical_stats,
+            calendar_type=config["calendar"],
         )
         print(f"History saved to: {db_path}")

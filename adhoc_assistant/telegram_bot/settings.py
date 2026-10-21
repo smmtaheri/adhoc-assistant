@@ -25,6 +25,7 @@ class Member:
     unavailable_weekdays: list[str] = field(default_factory=list)
     access_level: str = "member"
     participates_in_schedule: bool = True
+    schedule_level: str = "normal"
 
 # Keys that must exist in DB runtime_settings before the bot can run.
 RUNTIME_REQUIRED_KEYS = (

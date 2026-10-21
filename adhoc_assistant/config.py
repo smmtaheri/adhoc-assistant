@@ -10,24 +10,28 @@ from .calendars import (
     parse_calendar_date,
 )
 from .constants import PERSIAN_WEEKDAY_ALIASES, VALID_WEEKDAYS
+from .workload import workload_score
 
 
-def normalize_count_history(history: dict | None) -> dict[str, dict[str, int]]:
+def normalize_count_history(history: dict | None) -> dict[str, dict[str, float]]:
     normalized = {}
     for name, counts in (history or {}).items():
         normalized[name] = {
-            "main_count": int(counts.get("main_count", 0)),
-            "backup_count": int(counts.get("backup_count", 0)),
-            "total_count": int(counts.get("total_count", 0)),
-            "thursday_count": int(counts.get("thursday_count", 0)),
+            key: float(counts.get(key, 0)) for key in (
+                "main_count", "backup_count", "total_count", "thursday_count",
+                "thursday_main_count", "thursday_backup_count",
+                "junior_backup_count", "workload_score",
+            )
         }
+        if "workload_score" not in counts:
+            normalized[name]["workload_score"] = float(workload_score(counts))
     return normalized
 
 
 def add_history(
-    base: dict[str, dict[str, int]],
-    extra: dict[str, dict[str, int]],
-) -> dict[str, dict[str, int]]:
+    base: dict[str, dict[str, float]],
+    extra: dict[str, dict[str, float]],
+) -> dict[str, dict[str, float]]:
     merged = normalize_count_history(base)
     for name, counts in normalize_count_history(extra).items():
         person = merged.setdefault(
@@ -37,6 +41,10 @@ def add_history(
                 "backup_count": 0,
                 "total_count": 0,
                 "thursday_count": 0,
+                "thursday_main_count": 0,
+                "thursday_backup_count": 0,
+                "junior_backup_count": 0,
+                "workload_score": 0,
             },
         )
         for key, value in counts.items():
@@ -115,6 +123,9 @@ def normalize_weekday(raw_day: str) -> str:
 
 
 def normalize_person(person: dict, year: int, month: int, calendar_type: str) -> dict:
+    level = person.get("schedule_level", "normal")
+    if level not in {"normal", "junior"}:
+        raise ValueError("schedule_level must be 'normal' or 'junior'")
     unavailable_dates = []
 
     for raw_date in person.get("unavailable_dates", []):
@@ -130,6 +141,7 @@ def normalize_person(person: dict, year: int, month: int, calendar_type: str) ->
     return {
         "name": person.get("name"),
         "role": person.get("role", ""),
+        "schedule_level": level,
         "unavailable_dates": sorted(set(unavailable_dates)),
         "unavailable_weekdays": [
             normalize_weekday(weekday) for weekday in person.get("unavailable_weekdays", [])

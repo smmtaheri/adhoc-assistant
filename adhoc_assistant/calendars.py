@@ -229,5 +229,5 @@ def to_persian_digits(value: int | str) -> str:
 
 def format_month_title(year: int, month: int, calendar_type: str) -> str:
     if calendar_type == "jalali":
-        return f"{month_name(month, calendar_type)}ماه {to_persian_digits(year)}"
+        return f"{month_name(month, calendar_type)} ماه {to_persian_digits(year)}"
     return f"{month_name(month, calendar_type)} {year}"

@@ -71,7 +71,8 @@ class BotSettingsTests(unittest.TestCase):
             self.assertIn("Incomplete runtime_settings", str(ctx.exception))
 
     def test_compose_does_not_define_implicit_timed_database(self) -> None:
-        compose = Path("docker-compose.yml").read_text(encoding="utf-8")
+        compose_path = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+        compose = compose_path.read_text(encoding="utf-8")
         self.assertNotIn("bot_config", compose)
         self.assertNotIn("--config", compose)
         self.assertNotIn("adhoc-assistant-timed", compose)

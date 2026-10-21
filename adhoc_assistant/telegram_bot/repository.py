@@ -2,13 +2,13 @@ import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from adhoc_assistant.constants import PERSON_COLOR_COUNT
 from adhoc_assistant.scheduler import stats_to_plain_dict
-from adhoc_assistant.storage import init_db as init_schedule_db
+from adhoc_assistant.storage import init_db as init_schedule_db, replace_monthly_workload
 from adhoc_assistant.telegram_bot.settings import Member, RuntimeSettings
 
 
@@ -373,6 +373,11 @@ class BotRepository:
                 "availability_mode",
                 "TEXT NOT NULL DEFAULT 'custom'",
             )
+            for table in ("bot_users", "survey_participants"):
+                self.ensure_column(
+                    conn, table, "schedule_level",
+                    "TEXT NOT NULL DEFAULT 'normal' CHECK (schedule_level IN ('normal', 'junior'))",
+                )
             self.ensure_column(
                 conn,
                 "bot_monthly_runs",
@@ -1127,6 +1132,7 @@ class BotRepository:
                     1 if member.active else 0,
                     json.dumps(sorted(member.unavailable_days)),
                     json.dumps(sorted(member.unavailable_weekdays)),
+                    member.schedule_level,
                 )
             )
 
@@ -1207,9 +1213,10 @@ class BotRepository:
                     participates_in_schedule,
                     active,
                     unavailable_days,
-                    unavailable_weekdays
+                    unavailable_weekdays,
+                    schedule_level
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 normalized_participants,
             )
@@ -1709,11 +1716,14 @@ class BotRepository:
                             item.get("gregorian_date", item["date"]),
                             item["weekday"],
                             item["holiday"],
-                            item["main"],
-                            item["backup"],
+                            item.get("main_key", item["main"]),
+                            item.get("backup_key", item["backup"]),
                         )
                         for item in schedule
                     ],
+                )
+                replace_monthly_workload(
+                    conn, survey.year, survey.month, survey.calendar_type, plain_stats,
                 )
                 if activate_live:
                     conn.execute(
@@ -1828,7 +1838,8 @@ class BotRepository:
                     participates_in_schedule,
                     active,
                     unavailable_days,
-                    unavailable_weekdays
+                    unavailable_weekdays,
+                    schedule_level
                 FROM survey_participants
                 WHERE survey_id = ?
                 ORDER BY name, username
@@ -1850,6 +1861,7 @@ class BotRepository:
                 ],
                 access_level=row[4],
                 participates_in_schedule=bool(row[5]),
+                schedule_level=row[9],
             )
             for row in rows
         ]
@@ -1885,6 +1897,7 @@ class BotRepository:
                 unavailable_weekdays=list(member.unavailable_weekdays),
                 access_level=member.access_level,
                 participates_in_schedule=member.participates_in_schedule,
+                schedule_level=member.schedule_level,
             )
             if participant_id in existing_ids:
                 already_present.append(normalized)
@@ -1902,6 +1915,7 @@ class BotRepository:
                     1 if normalized.active else 0,
                     json.dumps(sorted(normalized.unavailable_days)),
                     json.dumps(sorted(normalized.unavailable_weekdays)),
+                    normalized.schedule_level,
                 )
             )
 
@@ -1919,13 +1933,247 @@ class BotRepository:
                         participates_in_schedule,
                         active,
                         unavailable_days,
-                        unavailable_weekdays
+                        unavailable_weekdays,
+                        schedule_level
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     rows,
                 )
         return added, already_present
+
+    def extend_pending_survey_revision(
+        self,
+        survey_id: str,
+        participants: list[Member],
+        existing_revision_member_ids: list[int],
+        *,
+        closes_at: str,
+    ) -> list[Member]:
+        """Atomically add new junior participants and start a targeted revision.
+
+        Existing survey responses are retained except that the selected existing
+        members must confirm again. New participants receive a blank, unconfirmed
+        response. The revision allowlist contains exactly the selected existing
+        members and newly added participants.
+        """
+        if not participants:
+            raise ValueError("At least one new survey participant is required.")
+        if not existing_revision_member_ids:
+            raise ValueError("At least one existing participant must be selected for revision.")
+
+        normalized: list[Member] = []
+        seen_ids: set[int] = set()
+        for member in participants:
+            participant_id = stable_participant_id(member)
+            username = normalize_username(member.username)
+            if participant_id <= 0:
+                raise ValueError(
+                    f"@{username or member.name} has no registered Telegram ID; "
+                    "ask them to message the bot with /start first."
+                )
+            if not username or not member.active or not member.participates_in_schedule:
+                raise ValueError(
+                    f"@{username or member.name} must be an active schedule participant."
+                )
+            if member.schedule_level != "junior":
+                raise ValueError(f"@{username} must have schedule level junior.")
+            if participant_id in seen_ids:
+                raise ValueError(f"Duplicate new survey participant: @{username}.")
+            seen_ids.add(participant_id)
+            normalized.append(
+                Member(
+                    name=member.name,
+                    telegram_id=participant_id,
+                    username=username,
+                    role=member.role,
+                    active=member.active,
+                    unavailable_days=list(member.unavailable_days),
+                    unavailable_weekdays=list(member.unavailable_weekdays),
+                    access_level=member.access_level,
+                    participates_in_schedule=member.participates_in_schedule,
+                    schedule_level=member.schedule_level,
+                )
+            )
+
+        existing_target_ids = [int(item) for item in existing_revision_member_ids]
+        if any(item <= 0 for item in existing_target_ids):
+            raise ValueError("Revision targets must have registered Telegram IDs.")
+        if len(set(existing_target_ids)) != len(existing_target_ids):
+            raise ValueError("Duplicate existing revision target.")
+        if seen_ids.intersection(existing_target_ids):
+            raise ValueError("A new participant cannot also be an existing revision target.")
+
+        now = utc_now()
+        allowed_ids = sorted(seen_ids | set(existing_target_ids))
+        phase_state = {
+            "id": survey_id,
+            "kind": SURVEY_KIND_PRODUCTION,
+            "allowed_member_ids": allowed_ids,
+        }
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            survey_row = conn.execute(
+                "SELECT calendar_type, year, month, status, kind FROM surveys WHERE id = ?",
+                (survey_id,),
+            ).fetchone()
+            if survey_row is None:
+                raise ValueError(f"Survey not found: {survey_id}")
+            calendar_type, year, month, status, kind = survey_row
+            if kind != SURVEY_KIND_PRODUCTION:
+                raise ValueError("This operation is only allowed for production surveys.")
+            if status != "pending_admin_review":
+                raise ValueError(
+                    f"Can only extend a survey in pending_admin_review; "
+                    f"{survey_id} status={status}."
+                )
+
+            existing_rows = conn.execute(
+                "SELECT telegram_id FROM survey_participants WHERE survey_id = ?",
+                (survey_id,),
+            ).fetchall()
+            current_participant_ids = {int(row[0]) for row in existing_rows}
+            missing_targets = set(existing_target_ids) - current_participant_ids
+            if missing_targets:
+                raise ValueError(
+                    "Existing revision target is not a participant in this survey: "
+                    + ", ".join(map(str, sorted(missing_targets)))
+                )
+            overlapping = seen_ids & current_participant_ids
+            if overlapping:
+                raise ValueError(
+                    "New participant is already in this survey: "
+                    + ", ".join(map(str, sorted(overlapping)))
+                )
+
+            for member in normalized:
+                user_row = conn.execute(
+                    """
+                    SELECT telegram_id, active, participates_in_schedule, schedule_level
+                    FROM bot_users WHERE username = ?
+                    """,
+                    (member.username,),
+                ).fetchone()
+                if (
+                    user_row is None
+                    or int(user_row[0] or 0) != member.telegram_id
+                    or not bool(user_row[1])
+                    or not bool(user_row[2])
+                    or user_row[3] != "junior"
+                ):
+                    raise ValueError(
+                        f"@{member.username} must be registered, active, messageable, "
+                        "and marked as a junior schedule participant."
+                    )
+                old_response = conn.execute(
+                    "SELECT 1 FROM survey_responses WHERE survey_id = ? AND telegram_id = ?",
+                    (survey_id, member.telegram_id),
+                ).fetchone()
+                if old_response:
+                    raise ValueError(
+                        f"Unexpected pre-existing response for new participant @{member.username}."
+                    )
+
+            cursor = conn.execute(
+                """
+                UPDATE surveys
+                SET status = 'revision_requested', closes_at = ?, updated_at = ?
+                WHERE id = ? AND status = 'pending_admin_review'
+                """,
+                (closes_at, now, survey_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError(f"Survey state changed while extending revision: {survey_id}.")
+
+            for member in normalized:
+                conn.execute(
+                    """
+                    INSERT INTO survey_participants (
+                        survey_id, telegram_id, username, name, role, access_level,
+                        participates_in_schedule, active, unavailable_days,
+                        unavailable_weekdays, schedule_level
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        survey_id,
+                        member.telegram_id,
+                        member.username,
+                        member.name,
+                        member.role,
+                        member.access_level,
+                        1,
+                        1,
+                        json.dumps(sorted(member.unavailable_days)),
+                        json.dumps(sorted(member.unavailable_weekdays)),
+                        "junior",
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO survey_responses (
+                        survey_id, telegram_id, name, unavailable_days,
+                        unavailable_weekdays, confirmed, availability_mode, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, 'custom', ?)
+                    """,
+                    (
+                        survey_id,
+                        member.telegram_id,
+                        member.name,
+                        json.dumps(sorted(member.unavailable_days)),
+                        json.dumps(sorted(member.unavailable_weekdays)),
+                        now,
+                    ),
+                )
+
+            placeholders = ", ".join("?" for _ in existing_target_ids)
+            conn.execute(
+                f"""
+                UPDATE survey_responses
+                SET confirmed = 0, updated_at = ?
+                WHERE survey_id = ? AND telegram_id IN ({placeholders})
+                """,
+                (now, survey_id, *existing_target_ids),
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (active_survey_id_state_key(kind), json.dumps({"id": survey_id})),
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (active_survey_phase_state_key(kind), json.dumps(phase_state)),
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_monthly_runs (
+                    survey_id, calendar_type, year, month, status, requested_at,
+                    preview_sent_at, approved_at, group_sent_at, image_path,
+                    schedule_json, stats_json, review_json
+                )
+                SELECT id, calendar_type, year, month, status, requested_at,
+                       preview_sent_at, approved_at, group_sent_at, image_path,
+                       schedule_json, stats_json, review_json
+                FROM surveys WHERE id = ?
+                ON CONFLICT(calendar_type, year, month) DO UPDATE SET
+                    survey_id = excluded.survey_id,
+                    status = excluded.status,
+                    requested_at = excluded.requested_at,
+                    preview_sent_at = excluded.preview_sent_at,
+                    approved_at = excluded.approved_at,
+                    group_sent_at = excluded.group_sent_at,
+                    image_path = excluded.image_path,
+                    schedule_json = excluded.schedule_json,
+                    stats_json = excluded.stats_json,
+                    review_json = excluded.review_json
+                """,
+                (survey_id,),
+            )
+        return normalized
 
     def remove_survey_participants(
         self,
@@ -1961,6 +2209,7 @@ class BotRepository:
                         unavailable_weekdays=list(member.unavailable_weekdays),
                         access_level=member.access_level,
                         participates_in_schedule=member.participates_in_schedule,
+                        schedule_level=member.schedule_level,
                     )
                 )
                 continue
@@ -2350,6 +2599,7 @@ class BotRepository:
         telegram_id: int | None = None,
         unavailable_days: list[int] | None = None,
         unavailable_weekdays: list[str] | None = None,
+        schedule_level: str | None = None,
     ) -> None:
         username = normalize_username(username)
         if not username:
@@ -2359,6 +2609,9 @@ class BotRepository:
         display_name = display_name_or_username(display_name, username)
 
         existing = self.get_user_by_username(username) or {}
+        schedule_level = schedule_level or existing.get("schedule_level", "normal")
+        if schedule_level not in {"normal", "junior"}:
+            raise ValueError("schedule_level must be 'normal' or 'junior'")
         now = utc_now()
         merged_telegram_id = telegram_id if telegram_id is not None else existing.get("telegram_id")
         if participates_in_schedule is None:
@@ -2383,9 +2636,10 @@ class BotRepository:
                     registered_at,
                     last_seen_at,
                     created_at,
-                    updated_at
+                    updated_at,
+                    schedule_level
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(username)
                 DO UPDATE SET
                     telegram_id = excluded.telegram_id,
@@ -2394,6 +2648,7 @@ class BotRepository:
                     access_level = excluded.access_level,
                     participates_in_schedule = excluded.participates_in_schedule,
                     active = excluded.active,
+                    schedule_level = excluded.schedule_level,
                     unavailable_days = excluded.unavailable_days,
                     unavailable_weekdays = excluded.unavailable_weekdays,
                     registered_at = COALESCE(bot_users.registered_at, excluded.registered_at),
@@ -2416,6 +2671,7 @@ class BotRepository:
                     existing.get("last_seen_at"),
                     existing.get("created_at") or now,
                     now,
+                    schedule_level,
                 ),
             )
             eligible_now = bool(active and participates_in_schedule)
@@ -2442,7 +2698,8 @@ class BotRepository:
                     registered_at,
                     last_seen_at,
                     created_at,
-                    updated_at
+                    updated_at,
+                    schedule_level
                 FROM bot_users
                 WHERE username = ?
                 """,
@@ -2467,7 +2724,8 @@ class BotRepository:
                     registered_at,
                     last_seen_at,
                     created_at,
-                    updated_at
+                    updated_at,
+                    schedule_level
                 FROM bot_users
                 WHERE telegram_id = ?
                 """,
@@ -2793,7 +3051,8 @@ class BotRepository:
                     registered_at,
                     last_seen_at,
                     created_at,
-                    updated_at
+                    updated_at,
+                    schedule_level
                 FROM bot_users
                 {where}
                 ORDER BY display_name, username
@@ -2823,6 +3082,7 @@ class BotRepository:
             "last_seen_at": row[10],
             "created_at": row[11],
             "updated_at": row[12],
+            "schedule_level": row[13],
         }
 
     def user_to_member(self, user: dict) -> Member:
@@ -2841,6 +3101,7 @@ class BotRepository:
             ],
             access_level=user["access_level"],
             participates_in_schedule=bool(user.get("participates_in_schedule", True)),
+            schedule_level=user.get("schedule_level", "normal"),
         )
         if telegram_id <= 0 and normalize_username(member.username):
             return Member(
@@ -2853,5 +3114,32 @@ class BotRepository:
                 unavailable_weekdays=list(member.unavailable_weekdays),
                 access_level=member.access_level,
                 participates_in_schedule=member.participates_in_schedule,
+                schedule_level=member.schedule_level,
             )
         return member
+
+    def set_user_schedule_level(self, username: str, level: str) -> bool:
+        """Change only scheduling policy; leave identity, access and live schedules intact."""
+        if level not in {"normal", "junior"}:
+            raise ValueError("schedule_level must be 'normal' or 'junior'")
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE bot_users SET schedule_level = ?, updated_at = ? WHERE username = ?",
+                (level, utc_now(), normalize_username(username)),
+            )
+        return cursor.rowcount == 1
+
+    def planning_participants(self, survey_id: str) -> list[Member]:
+        """Refresh policy only when building a new preview, never during reminders."""
+        participants = []
+        for member in self.list_survey_participants(survey_id):
+            user = self.get_user_by_username(member.username) if member.username else None
+            participants.append(replace(member, schedule_level=user["schedule_level"]) if user else member)
+        return participants
+
+    def snapshot_schedule_levels(self, survey_id: str, members: list[Member]) -> None:
+        with self.connect() as conn:
+            conn.executemany(
+                "UPDATE survey_participants SET schedule_level = ? WHERE survey_id = ? AND telegram_id = ?",
+                [(member.schedule_level, survey_id, member.telegram_id) for member in members],
+            )

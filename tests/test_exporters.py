@@ -12,6 +12,7 @@ from adhoc_assistant.exporters import (
     build_calendar_rows,
     export_html_calendar,
     export_image_calendar,
+    summary_values,
     write_svg_as_jpg,
 )
 
@@ -49,6 +50,35 @@ def sample_schedule() -> list[dict]:
 
 
 class ImageExporterTests(unittest.TestCase):
+    def test_monthly_image_summary_orders_everyone_by_workload_descending(self) -> None:
+        rows = summary_values({
+            "high": {"main_count": 2},
+            "junior": {"main_count": 0, "schedule_level": "junior"},
+            "low": {"main_count": 1},
+        })
+        self.assertEqual([name for name, _ in rows], ["high", "low", "junior"])
+        self.assertEqual([values["workload_score"] for _, values in rows], [6, 3, 0])
+
+    def test_junior_workload_is_numeric_without_a_junior_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output_path = Path(tmp) / "schedule.svg"
+            export_image_calendar(
+                sample_schedule(), 1405, 4, "jalali", output_path,
+                stats={"Junior": {"main_count": 1, "schedule_level": "junior"}},
+            )
+            svg = output_path.read_text(encoding="utf-8")
+
+        self.assertIn('class="summary-value">0.9/10</text>', svg)
+        self.assertNotIn("(جونیور)", svg)
+
+    def test_image_workload_uses_capped_ten_point_index_but_raw_score_stays_available(self) -> None:
+        from adhoc_assistant.workload import workload_index
+
+        self.assertEqual(workload_index(34), 10.0)
+        self.assertEqual(workload_index(100), 10.0)
+        self.assertEqual(workload_index(22), 6.5)
+        self.assertEqual(summary_values({"member": {"main_count": 8}})[0][1]["workload_score"], 24)
+
     def test_jalali_svg_has_solid_background_rtl_title_and_summary(self) -> None:
         stats = {
             "Ali": {"main_count": 2, "backup_count": 1, "total_count": 3},
@@ -70,7 +100,7 @@ class ImageExporterTests(unittest.TestCase):
 
         self.assertIn('style="background:#ffffff"', svg)
         self.assertIn('fill="#ffffff"', svg)
-        self.assertIn("برنامه ادهاک تیرماه ۱۴۰۵", svg)
+        self.assertIn("برنامه ادهاک تیر ماه ۱۴۰۵", svg)
         self.assertIn('text-anchor="start" direction="rtl"', svg)
         width = int(re.search(r'width="(\d+)"', svg).group(1))
         title_x = int(re.search(r'<text x="(\d+)" y="66"', svg).group(1))
@@ -79,6 +109,7 @@ class ImageExporterTests(unittest.TestCase):
         self.assertIn("آمار ماهانه", svg)
         self.assertIn("روز باگ", svg)
         self.assertIn("پشتیبان", svg)
+        self.assertIn("لود کاری", svg)
         self.assertIn('unicode-bidi="plaintext"', svg)
         self.assertNotIn('stroke="#d0d5d3" stroke-width="1"', svg)
 

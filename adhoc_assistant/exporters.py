@@ -22,6 +22,7 @@ from .constants import (
     WEEKDAY_NAMES,
 )
 from .telegram_bot.messages import normalize_language
+from .workload import workload_index
 
 
 DAY_PALETTE = [
@@ -208,6 +209,7 @@ IMAGE_TEXTS = {
         "main": "Bug Day",
         "backup": "Helper",
         "total": "Total",
+        "workload": "Workload / 10",
         "subtitle": "Team calendar from Saturday through Friday.",
     },
     "fa": {
@@ -216,6 +218,7 @@ IMAGE_TEXTS = {
         "main": "روز باگ",
         "backup": "پشتیبان",
         "total": "کل",
+        "workload": "لود کاری / 10",
         "subtitle": "تقویم تیم از شنبه تا جمعه.",
     },
     "ar": {
@@ -224,6 +227,7 @@ IMAGE_TEXTS = {
         "main": "المسؤول الأساسي",
         "backup": "الاحتياطي",
         "total": "المجموع",
+        "workload": "العبء / 10",
         "subtitle": "تقويم الفريق من السبت إلى الجمعة.",
     },
     "ru": {
@@ -232,6 +236,7 @@ IMAGE_TEXTS = {
         "main": "Основной",
         "backup": "Резерв",
         "total": "Всего",
+        "workload": "Нагрузка / 10",
         "subtitle": "Календарь команды с субботы по пятницу.",
     },
 }
@@ -272,7 +277,7 @@ def localized_month_title(
         month_name = GREGORIAN_MONTH_NAMES_BY_LANGUAGE[lang][month]
     year_label = localized_year(year, lang)
     if lang == "fa" and calendar_type == "jalali":
-        return f"{month_name}ماه {year_label}"
+        return f"{month_name} ماه {year_label}"
     return f"{month_name} {year_label}"
 
 
@@ -951,18 +956,26 @@ def svg_title_for_language(
 def summary_values(stats: dict | None) -> list[tuple[str, dict]]:
     if not stats:
         return []
+    from .workload import rank_workloads
 
-    return sorted(
+    ranked = rank_workloads(stats)
+    rows = [
         (
             name,
             {
                 "main_count": int(values.get("main_count", 0)),
                 "backup_count": int(values.get("backup_count", 0)),
                 "total_count": int(values.get("total_count", 0)),
+                "workload_score": values["workload_score"],
+                "schedule_level": values["schedule_level"],
             },
         )
-        for name, values in stats.items()
-    )
+        for name, values in ranked.items()
+    ]
+    return sorted(rows, key=lambda item: (
+        -ranked[item[0]]["workload_score"],
+        item[0].casefold(),
+    ))
 
 
 def wrap_svg_text(value: str, max_chars: int) -> list[str]:
@@ -1008,6 +1021,7 @@ def render_svg_summary(
         IMAGE_TEXTS[lang]["main"],
         IMAGE_TEXTS[lang]["backup"],
         IMAGE_TEXTS[lang]["total"],
+        IMAGE_TEXTS[lang]["workload"],
     )
     title = IMAGE_TEXTS[lang]["summary_title"]
     anchor = "start"
@@ -1015,18 +1029,21 @@ def render_svg_summary(
         safe_inset = 96
         title_x = width - left - safe_inset
         name_x = width - left - 18 - safe_inset
-        value_columns = (left + 150, left + 290, left + 430)
+        value_columns = (left + 105, left + 255, left + 405, left + 555)
     else:
         title_x = left
         name_x = left + 18
-        value_columns = (width - left - 430, width - left - 290, width - left - 150)
+        value_columns = (
+            width - left - 550, width - left - 400,
+            width - left - 250, width - left - 100,
+        )
 
     line_height = 16
     row_gap = 12
     wrapped_rows = [(name, wrap_svg_text(name, 24), values) for name, values in rows]
     row_heights = [max(26, len(name_lines) * line_height) + row_gap for _, name_lines, _ in wrapped_rows]
     summary_height = 62 + sum(row_heights)
-    main_x, backup_x, total_x = value_columns
+    main_x, backup_x, total_x, workload_x = value_columns
     header_y = start_y + 40
 
     parts = [
@@ -1035,6 +1052,7 @@ def render_svg_summary(
         f'<text x="{main_x}" y="{header_y}" text-anchor="middle" class="summary-head">{html.escape(labels[0])}</text>',
         f'<text x="{backup_x}" y="{header_y}" text-anchor="middle" class="summary-head">{html.escape(labels[1])}</text>',
         f'<text x="{total_x}" y="{header_y}" text-anchor="middle" class="summary-head">{html.escape(labels[2])}</text>',
+        f'<text x="{workload_x}" y="{header_y}" text-anchor="middle" class="summary-head">{html.escape(labels[3])}</text>',
     ]
 
     current_y = header_y + 26
@@ -1057,6 +1075,11 @@ def render_svg_summary(
         )
         parts.append(
             f'<text x="{total_x}" y="{value_y}" text-anchor="middle" class="summary-value">{values["total_count"]}</text>'
+        )
+        workload_label = f"{workload_index(values['workload_score']):.1f}/10"
+        parts.append(
+            f'<text x="{workload_x}" y="{value_y}" text-anchor="middle" class="summary-value">'
+            f'{html.escape(workload_label)}</text>'
         )
         current_y += row_height
 
