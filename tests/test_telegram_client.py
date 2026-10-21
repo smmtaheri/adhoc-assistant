@@ -22,6 +22,26 @@ class FakeHttpResponse:
 
 
 class TelegramClientTests(unittest.TestCase):
+    def test_send_message_includes_optional_parse_mode(self) -> None:
+        client = TelegramClient("token")
+        with mock.patch.object(client, "request", return_value={}) as request_mock:
+            client.send_message(
+                123,
+                "<b>hello</b>",
+                message_thread_id=456,
+                parse_mode="HTML",
+            )
+
+        request_mock.assert_called_once_with(
+            "sendMessage",
+            {
+                "chat_id": 123,
+                "text": "<b>hello</b>",
+                "message_thread_id": 456,
+                "parse_mode": "HTML",
+            },
+        )
+
     def test_request_retries_after_url_error(self) -> None:
         client = TelegramClient("token")
         client.max_retries = 3

@@ -128,12 +128,15 @@ class TelegramClient:
         text: str,
         reply_markup: dict | None = None,
         message_thread_id: int | None = None,
+        parse_mode: str | None = None,
     ) -> dict:
         payload = {"chat_id": chat_id, "text": text}
         if reply_markup:
             payload["reply_markup"] = json.dumps(reply_markup)
         if message_thread_id is not None:
             payload["message_thread_id"] = message_thread_id
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         return self.request("sendMessage", payload)
 
     def edit_message_text(

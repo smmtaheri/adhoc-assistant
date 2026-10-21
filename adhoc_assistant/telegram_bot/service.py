@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+from html import escape as html_escape
 import json
 import logging
 import os
@@ -151,7 +152,7 @@ SERVICE_TEXTS = {
         "cannot_publish_status": "Cannot publish from status {status}.",
         "publish_send_failed_left_publishing": "Publish send failed for survey {survey_id}; left in publishing. Do not auto-approve it; verify the group post first, then resolve it manually if needed.",
         "failed_finalize_publish": "Failed to finalize publish for survey {survey_id} (status={status}).",
-        "daily_reminder": "Good morning {main}.\nToday is your bug day.\n\n{backup} is your backup.\nHave a good day.",
+        "daily_reminder": "🌞 Good morning, team!\nToday, <b>{main} and their backup, {backup}, are responsible for keeping a close eye on the product, following up on bugs, and handling any adhoc requests that come up.</b> 👀\nYou’re the team’s eyes and ears for product issues today, so please watch for anything that might slip through the cracks and follow up on anything that needs attention until it’s resolved. 💪\nHave a great day, and thanks for looking after the product today! 🙏",
     },
     "fa": {
         "monthly_summary": "خلاصه‌ی ماهانه:",
@@ -231,7 +232,7 @@ SERVICE_TEXTS = {
         "cannot_publish_status": "امکان انتشار از وضعیت {status} وجود ندارد.",
         "publish_send_failed_left_publishing": "ارسال انتشار برای نظرسنجی {survey_id} ناموفق بود و وضعیت روی publishing ماند. خودکار تاییدش نکن؛ اول پیام گروه را بررسی کن و بعد دستی حلش کن.",
         "failed_finalize_publish": "finalize انتشار برای نظرسنجی {survey_id} ناموفق بود (status={status}).",
-        "daily_reminder": "صبح بخیر {main}.\nامروز روز باگ شماست.\n\n{backup} پشتیبان شماست.\nروز خوبی داشته باشید.",
+        "daily_reminder": "🌞 صبح بخیر تیم\nامروز مسئولیت <b>حواس‌جمع بودن به محصول، پیگیری باگ‌ها و رسیدگی به ادهاک‌های احتمالی</b> با {main} و پشتیبانش {backup} هست. 👀\nامروز شما چشم و گوش تیم برای مشکلات محصولمون هستین؛ پس حواستون به چیزهایی که ممکنه از قلم بیفته باشه و هر موردی نیاز به پیگیری داشت، تا رسیدن به نتیجه دنبالش کنین. 💪\nروز خوبی داشته باشین و ممنون که امروز مراقب محصولین 🙏",
     },
     "ar": {
         "monthly_summary": "ملخص شهري:",
@@ -4084,9 +4085,10 @@ class AdhocTelegramBot:
                 "daily_reminder",
                 self.language,
                 self.calendar_type,
-                main=main_text,
-                backup=backup_text,
+                main=html_escape(main_text, quote=False),
+                backup=html_escape(backup_text, quote=False),
             ),
+            parse_mode="HTML",
         )
         self.repo.mark_daily_sent(work_date)
 

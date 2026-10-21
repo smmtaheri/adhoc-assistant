@@ -73,16 +73,18 @@ class FakeTelegram:
         text,
         reply_markup=None,
         message_thread_id=None,
+        parse_mode=None,
     ):
         self.events.append(("send_message", chat_id, text))
-        self.messages.append(
-            {
-                "chat_id": chat_id,
-                "text": text,
-                "reply_markup": reply_markup,
-                "message_thread_id": message_thread_id,
-            }
-        )
+        message = {
+            "chat_id": chat_id,
+            "text": text,
+            "reply_markup": reply_markup,
+            "message_thread_id": message_thread_id,
+        }
+        if parse_mode is not None:
+            message["parse_mode"] = parse_mode
+        self.messages.append(message)
         return {"message_id": len(self.messages)}
 
     def send_document(
@@ -901,9 +903,13 @@ role = "frontend"
 
             bot.send_daily_reminder(datetime(2026, 8, 1, 9, 0, tzinfo=ZoneInfo("Asia/Tehran")))
 
-            self.assertIn("صبح بخیر", fake.messages[-1]["text"])
-            self.assertIn("روز باگ", fake.messages[-1]["text"])
-            self.assertNotIn("Good morning", fake.messages[-1]["text"])
+            reminder = fake.messages[-1]
+            self.assertIn("🌞 صبح بخیر تیم", reminder["text"])
+            self.assertIn("@ali_user و پشتیبانش @sara_user هست", reminder["text"])
+            self.assertIn("<b>حواس‌جمع بودن به محصول، پیگیری باگ‌ها و رسیدگی به ادهاک‌های احتمالی</b>", reminder["text"])
+            self.assertIn("تا رسیدن به نتیجه دنبالش کنین", reminder["text"])
+            self.assertEqual(reminder["parse_mode"], "HTML")
+            self.assertNotIn("Good morning", reminder["text"])
 
     def test_cli_can_set_runtime_language(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2106,7 +2112,10 @@ role = "frontend"
 
             self.assertEqual(fake.messages[-1]["chat_id"], -100123)
             self.assertEqual(fake.messages[-1]["message_thread_id"], 456)
-            self.assertIn("Good morning", fake.messages[-1]["text"])
+            self.assertIn("🌞 Good morning, team!", fake.messages[-1]["text"])
+            self.assertIn("responsible for keeping a close eye on the product", fake.messages[-1]["text"])
+            self.assertIn("until it’s resolved", fake.messages[-1]["text"])
+            self.assertEqual(fake.messages[-1]["parse_mode"], "HTML")
             self.assertIn("@", fake.messages[-1]["text"])
             self.assertTrue(repo.daily_was_sent("2026-08-01"))
 
