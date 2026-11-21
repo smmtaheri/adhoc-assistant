@@ -26,6 +26,7 @@ from adhoc_assistant.telegram_bot.service import (
     handle_local_db_command,
     is_local_only_member,
     mention,
+    main as bot_main,
     parse_args,
     parse_scheduled_datetime,
     PartitionedTelegramUpdateDispatcher,
@@ -4059,6 +4060,82 @@ role = "frontend"
                 self.assertEqual(junior_response.unavailable_days, [])
                 self.assertEqual(junior_response.unavailable_weekdays, [])
                 self.assertFalse(junior_response.confirmed)
+
+    def test_cli_extend_pending_review_with_only_new_junior_preserves_existing_answers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bot_settings = settings(tmp_path)
+            repo = BotRepository(bot_settings.database_path)
+            configure_runtime(repo, tmp_path, revision_collect_for="+1h")
+            fake = FakeTelegram()
+            bot = AdhocTelegramBot(bot_settings, members(), repo, fake)
+            now = datetime(2026, 7, 30, 18, tzinfo=ZoneInfo("Asia/Tehran"))
+            deadline = datetime(2026, 8, 1, tzinfo=now.tzinfo)
+            survey = seed_collecting_survey(
+                repo, status="pending_admin_review", collect_until=deadline.isoformat(),
+            )
+            for member in schedule_members(members()):
+                repo.save_survey_response(
+                    survey.id,
+                    AvailabilityResponse(member.telegram_id, member.name, [3], ["monday"], True),
+                )
+                repo.record_survey_message(survey.id, member.telegram_id, member.telegram_id, 100 + member.telegram_id)
+            old_answers = repo.list_survey_response_details(survey.id)
+            old_messages = repo.list_survey_messages(survey.id)
+            repo.set_active_schedule_source(2026, 7)
+            repo.mark_daily_sent("2026-07-30")
+            repo.upsert_user(
+                username="new_junior", display_name="New Junior", role="backend", access_level="member",
+                telegram_id=4, schedule_level="junior",
+            )
+            argv = [
+                "adhoc-assistant", "--database", str(bot_settings.database_path),
+                "--extend-survey-revision", survey.id, "--participants", "new_junior",
+            ]
+            with mock.patch("adhoc_assistant.telegram_bot.service.datetime", wraps=datetime) as clock:
+                clock.now.return_value = now
+                with mock.patch("sys.argv", argv), \
+                     mock.patch("adhoc_assistant.telegram_bot.service.build_bot", return_value=bot), \
+                     mock.patch("adhoc_assistant.telegram_bot.service.configure_logging_from_env"):
+                    bot_main()
+
+            updated = repo.get_survey(survey.id)
+            self.assertEqual(updated.status, "revision_requested")
+            self.assertEqual(updated.closes_at, deadline.isoformat())
+            self.assertEqual(repo.get_revision_allowlist(updated), [4])
+            self.assertEqual([message["chat_id"] for message in fake.messages], [4])
+            self.assertEqual(fake.photos, [])
+            self.assertFalse(repo.get_survey_response(survey.id, 4).confirmed)
+            self.assertEqual(
+                {key: value for key, value in repo.list_survey_response_details(survey.id).items() if key in old_answers},
+                old_answers,
+            )
+            self.assertEqual(
+                {key: value for key, value in repo.list_survey_messages(survey.id).items() if key in old_messages},
+                old_messages,
+            )
+            for member in schedule_members(members()):
+                self.assertFalse(bot.member_can_edit_survey(member, updated, bot.survey_state_for(updated), now=now))
+
+            junior = repo.user_to_member(repo.get_user_by_username("new_junior"))
+            self.assertTrue(bot.member_can_edit_survey(junior, updated, bot.survey_state_for(updated), now=now))
+            with self.assertRaisesRegex(ValueError, "pending_admin_review"):
+                bot.extend_pending_survey_revision_and_send(survey.id, [junior])
+            self.assertEqual([message["chat_id"] for message in fake.messages], [4])
+
+            # The junior's confirmation is sufficient; old participants need no action.
+            repo.save_survey_response(survey.id, AvailabilityResponse(4, junior.name, [], [], True, mode="full"))
+            bot.maybe_create_preview(now + timedelta(minutes=1))
+            preview = repo.get_survey(survey.id)
+            self.assertEqual(preview.status, "pending_admin_review")
+            self.assertIn("new_junior", json.loads(preview.stats_json))
+            self.assertTrue(fake.photos)
+            self.assertEqual(
+                {key: value for key, value in repo.list_survey_response_details(survey.id).items() if key in old_answers},
+                old_answers,
+            )
+            self.assertEqual(repo.get_active_schedule_source(), (2026, 7))
+            self.assertTrue(repo.daily_was_sent("2026-07-30"))
 
     def test_extend_pending_review_rejects_junior_without_telegram_id_without_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

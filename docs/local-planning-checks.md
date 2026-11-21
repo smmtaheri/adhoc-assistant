@@ -231,7 +231,20 @@ python -m adhoc_assistant.telegram_bot --database /path/to/adhoc_history.sqlite3
   --revise-participants milade3013
 ```
 
-The command refuses to run unless both juniors are already registered, active,
+To add only a new junior without reopening anyone else's response, omit
+`--revise-participants`:
+
+```bash
+python -m adhoc_assistant.telegram_bot --database /path/to/adhoc_history.sqlite3 \
+  --extend-survey-revision S-jalali-1405-09-REPLACE_ME \
+  --participants arshiaaa001
+```
+
+Only the new junior receives a form. Existing responses, confirmations,
+timestamps and member form records are preserved; the revision allowlist contains
+only the new junior. After confirmation, a new preview includes the full roster.
+
+The command refuses to run unless all new juniors are already registered, active,
 messageable, and tagged `junior`, and the survey is still `pending_admin_review`.
 Inspect the command's `sent`/`failed` counts and then `--survey-report`. If a
 Telegram delivery fails, retry only the failed usernames with

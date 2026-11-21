@@ -2504,10 +2504,10 @@ class AdhocTelegramBot:
         self,
         survey_id: str,
         new_participants: list[Member],
-        existing_revision_members: list[Member],
+        existing_revision_members: list[Member] | None = None,
     ) -> dict:
         """Add junior participants to a review-pending survey and request only
-        their and selected existing members' revised responses.
+        their and optionally selected existing members' revised responses.
 
         Repository changes are atomic; Telegram delivery happens afterward. A
         delivery failure leaves the revision open and can be retried with
@@ -2523,16 +2523,13 @@ class AdhocTelegramBot:
                 f"Can only extend a survey in pending_admin_review; "
                 f"{survey.id} status={survey.status}."
             )
-        if not existing_revision_members:
-            raise ValueError("--revise-participants is required and cannot be empty.")
-
         current_participants = {
             member.telegram_id: member
             for member in self.repo.list_survey_participants(survey.id)
         }
         selected_existing: list[Member] = []
         seen_existing_ids: set[int] = set()
-        for requested in existing_revision_members:
+        for requested in existing_revision_members or []:
             requested_id = stable_participant_id(requested)
             if requested_id in seen_existing_ids:
                 raise ValueError(f"Duplicate existing revision target: {requested_id}.")
@@ -5144,14 +5141,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "For a production survey in pending_admin_review, atomically add "
             "junior users from --participants and start a revision only for them "
-            "plus --revise-participants."
+            "and optionally --revise-participants."
         ),
     )
     parser.add_argument(
         "--revise-participants",
         help=(
-            "Comma-separated existing survey participants who should receive a "
-            "fresh form with --extend-survey-revision."
+            "Optional comma-separated existing survey participants who should receive a "
+            "fresh form with --extend-survey-revision. Omit to preserve every existing response."
         ),
     )
     parser.add_argument(
@@ -6044,13 +6041,9 @@ def main() -> None:
             )
         if not args.participants:
             raise SystemExit("--participants is required with --extend-survey-revision.")
-        if not args.revise_participants:
-            raise SystemExit(
-                "--revise-participants is required with --extend-survey-revision."
-            )
         new_participants = parse_survey_participants(args.participants, repo)
         existing_revision_members = parse_survey_participants(
-            args.revise_participants,
+            args.revise_participants or "",
             repo,
         )
         try:

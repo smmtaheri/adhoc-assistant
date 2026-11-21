@@ -1959,8 +1959,6 @@ class BotRepository:
         """
         if not participants:
             raise ValueError("At least one new survey participant is required.")
-        if not existing_revision_member_ids:
-            raise ValueError("At least one existing participant must be selected for revision.")
 
         normalized: list[Member] = []
         seen_ids: set[int] = set()
@@ -2125,15 +2123,16 @@ class BotRepository:
                     ),
                 )
 
-            placeholders = ", ".join("?" for _ in existing_target_ids)
-            conn.execute(
-                f"""
-                UPDATE survey_responses
-                SET confirmed = 0, updated_at = ?
-                WHERE survey_id = ? AND telegram_id IN ({placeholders})
-                """,
-                (now, survey_id, *existing_target_ids),
-            )
+            if existing_target_ids:
+                placeholders = ", ".join("?" for _ in existing_target_ids)
+                conn.execute(
+                    f"""
+                    UPDATE survey_responses
+                    SET confirmed = 0, updated_at = ?
+                    WHERE survey_id = ? AND telegram_id IN ({placeholders})
+                    """,
+                    (now, survey_id, *existing_target_ids),
+                )
             conn.execute(
                 """
                 INSERT INTO bot_state (key, value) VALUES (?, ?)
