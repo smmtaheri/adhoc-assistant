@@ -506,6 +506,23 @@ class PlanningPolicyTests(unittest.TestCase):
         )
         self.assertIn("Solo", review_text(report, "gregorian", "fa"))
 
+    def test_renamed_user_keeps_legacy_history_without_rewriting_old_schedule(self):
+        self.add("old_user", telegram_id=1)
+        self.add("other_user", telegram_id=2)
+        self.legacy_entries([("2026-07-02", "old_user", "other_user")])
+        before = load_planning_history(
+            self.repo.db_path, 2026, 8, "gregorian", self.repo.list_members(active_only=False),
+        )
+        self.repo.rename_user("old_user", "new_user", expected_telegram_id=1)
+        after = load_planning_history(
+            self.repo.db_path, 2026, 8, "gregorian", self.repo.list_members(active_only=False),
+        )
+        self.assertEqual(after["history"]["new_user"], before["history"]["old_user"])
+        self.assertNotIn("old_user", after["history"])
+        self.assertFalse(any("unresolved history identity" in warning for warning in after["warnings"]))
+        with self.repo.connect() as conn:
+            self.assertEqual(conn.execute("SELECT main FROM schedule_entries").fetchone()[0], "old_user")
+
     def test_display_name_history_resolves_and_unknown_names_are_reported(self):
         self.add("abolfazlb3", telegram_id=1)
         self.add("admirer135", telegram_id=2)

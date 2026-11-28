@@ -1957,6 +1957,10 @@ class AdhocTelegramBot:
         for member in self.members:
             mapping[schedule_person_key(member)] = member
             mapping[member.name] = member
+        by_id = {member.telegram_id: member for member in self.members if member.telegram_id > 0}
+        for alias, telegram_id in self.repo.username_aliases().items():
+            if telegram_id in by_id:
+                mapping.setdefault(alias, by_id[telegram_id])
         return mapping
 
     def messageable_survey_participants(self, survey: Survey) -> list[Member]:
@@ -4752,6 +4756,7 @@ def handle_user_admin_command(repo: BotRepository, args: argparse.Namespace) -> 
             ("--upsert-user", args.upsert_user),
             ("--deactivate-user", args.deactivate_user),
             ("--delete-user", args.delete_user),
+            ("--rename-user", getattr(args, "rename_user", None)),
             ("--set-user-schedule-level", getattr(args, "set_user_schedule_level", None)),
         )
         if value
@@ -4760,6 +4765,19 @@ def handle_user_admin_command(repo: BotRepository, args: argparse.Namespace) -> 
         raise SystemExit(
             "Use only one user command at a time: " + ", ".join(requested_user_actions)
         )
+
+    if getattr(args, "rename_user", None):
+        if not args.new_username:
+            raise SystemExit("--new-username is required with --rename-user.")
+        try:
+            user = repo.rename_user(
+                args.rename_user, args.new_username,
+                expected_telegram_id=args.user_telegram_id,
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"User renamed: @{normalize_username(args.rename_user)} -> @{user['username']} | id={user['telegram_id']}")
+        return True
 
     if getattr(args, "set_user_schedule_level", None):
         level = getattr(args, "user_schedule_level", None)
@@ -5001,6 +5019,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--user-display-name",
         help="Display name for --upsert-user.",
     )
+    parser.add_argument("--rename-user", metavar="USERNAME", help="Rename an existing bound user; preserve history and live assignments.")
+    parser.add_argument("--new-username", metavar="USERNAME", help="New Telegram username for --rename-user.")
     parser.add_argument(
         "--user-schedule-level", choices=["normal", "junior"],
         help="Scheduling policy: junior has at most one main per Saturday-Friday week and no backup. Defaults to normal for a new user; preserves existing level when omitted.",
@@ -5023,7 +5043,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--user-telegram-id",
         type=int,
-        help="Optional known Telegram numeric ID for --upsert-user.",
+        help="Known Telegram ID for --upsert-user, or an expected identity check for --rename-user.",
     )
     parser.add_argument(
         "--user-inactive",
@@ -5413,6 +5433,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Retention window for --cleanup-telegram-updates. Default: 90.",
     )
     args = parser.parse_args(argv)
+    if args.new_username and not args.rename_user:
+        parser.error("--new-username requires --rename-user")
     if args.user_schedule_level is not None and not (args.upsert_user or args.set_user_schedule_level):
         parser.error("--user-schedule-level requires --upsert-user or --set-user-schedule-level")
     return args

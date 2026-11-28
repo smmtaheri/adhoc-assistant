@@ -348,6 +348,15 @@ class BotRepository:
                 """
             )
             conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bot_user_username_aliases (
+                    username TEXT PRIMARY KEY,
+                    telegram_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
                 f"""
                 CREATE TABLE IF NOT EXISTS member_color_assignments (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2620,6 +2629,12 @@ class BotRepository:
             registered_at = now
 
         with self.connect() as conn:
+            alias = conn.execute(
+                "SELECT telegram_id FROM bot_user_username_aliases WHERE username = ?",
+                (username,),
+            ).fetchone()
+            if alias and merged_telegram_id != alias[0]:
+                raise ValueError(f"@{username} is a historical username of another Telegram identity.")
             conn.execute(
                 """
                 INSERT INTO bot_users (
@@ -2678,6 +2693,60 @@ class BotRepository:
                 self._ensure_member_color_conn(conn, username)
             else:
                 self._release_member_color_conn(conn, username)
+
+    def username_aliases(self) -> dict[str, int]:
+        """Historical schedule keys, never credentials or authorization aliases."""
+        with self.connect() as conn:
+            return dict(conn.execute("SELECT username, telegram_id FROM bot_user_username_aliases"))
+
+    def rename_user(
+        self, username: str, new_username: str, *, expected_telegram_id: int | None = None,
+    ) -> dict:
+        """Rename a bound account, preserving history and live schedule keys via an alias."""
+        username = normalize_username(username)
+        new_username = normalize_username(new_username)
+        if not username or not new_username:
+            raise ValueError("Both the current and new usernames are required.")
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT telegram_id FROM bot_users WHERE username = ?", (username,),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"User not found: @{username}")
+            telegram_id = int(row[0] or 0)
+            if telegram_id <= 0:
+                raise ValueError("A registered Telegram numeric ID is required before renaming.")
+            if expected_telegram_id is not None and telegram_id != expected_telegram_id:
+                raise ValueError("Telegram ID does not match; no changes made.")
+            if new_username != username:
+                if conn.execute("SELECT 1 FROM bot_users WHERE username = ?", (new_username,)).fetchone():
+                    raise ValueError(f"Username already exists: @{new_username}")
+                for key in (username, new_username):
+                    alias = conn.execute(
+                        "SELECT telegram_id FROM bot_user_username_aliases WHERE username = ?", (key,),
+                    ).fetchone()
+                    if alias and alias[0] != telegram_id:
+                        raise ValueError(f"@{key} belongs to a different historical Telegram identity.")
+                if conn.execute(
+                    "SELECT 1 FROM member_color_assignments WHERE person_key = ? AND released_at IS NULL",
+                    (new_username,),
+                ).fetchone():
+                    raise ValueError(f"@{new_username} already has a color assignment; resolve the conflict first.")
+                now = utc_now()
+                conn.execute(
+                    "INSERT OR IGNORE INTO bot_user_username_aliases (username, telegram_id, created_at) VALUES (?, ?, ?)",
+                    (username, telegram_id, now),
+                )
+                conn.execute(
+                    "UPDATE bot_users SET username = ?, updated_at = ? WHERE username = ? AND telegram_id = ?",
+                    (new_username, now, username, telegram_id),
+                )
+                conn.execute(
+                    "UPDATE member_color_assignments SET person_key = ? WHERE person_key = ?",
+                    (new_username, username),
+                )
+        return self.get_user_by_telegram_id(telegram_id)
 
     def get_user_by_username(self, username: str) -> dict | None:
         username = normalize_username(username)
@@ -3129,16 +3198,21 @@ class BotRepository:
         return cursor.rowcount == 1
 
     def planning_participants(self, survey_id: str) -> list[Member]:
-        """Refresh policy only when building a new preview, never during reminders."""
+        """Refresh identity/policy for a new preview; old published snapshots stay intact."""
         participants = []
         for member in self.list_survey_participants(survey_id):
-            user = self.get_user_by_username(member.username) if member.username else None
-            participants.append(replace(member, schedule_level=user["schedule_level"]) if user else member)
+            user = self.get_user_by_telegram_id(member.telegram_id) if member.telegram_id > 0 else None
+            if user is None and member.username:
+                user = self.get_user_by_username(member.username)
+            participants.append(
+                replace(member, username=user["username"], schedule_level=user["schedule_level"])
+                if user else member
+            )
         return participants
 
     def snapshot_schedule_levels(self, survey_id: str, members: list[Member]) -> None:
         with self.connect() as conn:
             conn.executemany(
-                "UPDATE survey_participants SET schedule_level = ? WHERE survey_id = ? AND telegram_id = ?",
-                [(member.schedule_level, survey_id, member.telegram_id) for member in members],
+                "UPDATE survey_participants SET schedule_level = ?, username = ? WHERE survey_id = ? AND telegram_id = ?",
+                [(member.schedule_level, member.username, survey_id, member.telegram_id) for member in members],
             )

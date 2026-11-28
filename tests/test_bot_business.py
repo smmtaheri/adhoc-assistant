@@ -4834,6 +4834,98 @@ role = "frontend"
             self.assertEqual(current.status, "approved")
             self.assertIsNotNone(current.group_sent_at)
 
+    def test_rename_preserves_live_schedule_and_mentions_new_username_without_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = BotRepository(settings(tmp_path).database_path)
+            configure_runtime(repo, tmp_path)
+            repo.set_telegram_destination(group_chat_id=-100123, topic_id=456)
+            fake = FakeTelegram()
+            bot = AdhocTelegramBot(settings(tmp_path), members(), repo, fake)
+            survey = seed_collecting_survey(repo, status="approved")
+            repo.save_survey_response(survey.id, AvailabilityResponse(1, "Ali", [3], ["monday"], True))
+            repo.record_survey_message(survey.id, 1, 1, 101)
+            repo.set_active_schedule_source(2026, 8)
+            repo.mark_daily_sent("2026-08-04")
+            with repo.connect() as conn:
+                conn.execute(
+                    "INSERT INTO schedule_entries VALUES (2026,8,'2026-08-05','Wednesday','','ali_user','sara_user')",
+                )
+            old_user = repo.get_user_by_username("ali_user")
+            old_responses = repo.list_survey_response_details(survey.id)
+            old_messages = repo.list_survey_messages(survey.id)
+            old_color = repo.ensure_member_colors(["ali_user"])["ali_user"]
+            old_survey = repo.get_survey(survey.id)
+
+            args = parse_args([
+                "--rename-user", "@ali_user", "--new-username", "@ali_new", "--user-telegram-id", "1",
+            ])
+            self.assertTrue(handle_user_admin_command(repo, args))
+            new_user = repo.get_user_by_username("ali_new")
+            self.assertIsNone(repo.get_user_by_username("ali_user"))
+            for field in old_user:
+                if field not in {"username", "updated_at"}:
+                    self.assertEqual(new_user[field], old_user[field], field)
+            self.assertEqual(repo.username_aliases(), {"ali_user": 1})
+            self.assertEqual(repo.ensure_member_colors(["ali_new"])["ali_new"], old_color)
+            self.assertEqual(repo.get_survey(survey.id), old_survey)
+            self.assertEqual(repo.list_survey_response_details(survey.id), old_responses)
+            self.assertEqual(repo.list_survey_messages(survey.id), old_messages)
+            self.assertEqual(repo.get_schedule_entry("2026-08-05"), ("ali_user", "sara_user"))
+            self.assertEqual(fake.messages, [])
+            bot.send_daily_reminder(datetime(2026, 8, 5, 9, tzinfo=ZoneInfo("Asia/Tehran")))
+            self.assertIn("@ali_new", fake.messages[-1]["text"])
+            self.assertNotIn("@ali_user", fake.messages[-1]["text"])
+            self.assertTrue(repo.daily_was_sent("2026-08-04"))
+            self.assertIsNone(repo.authorize_user_from_start("ali_user", 999, "Other Account"))
+
+    def test_rename_rejects_conflicts_without_changing_identity_or_color(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = BotRepository(settings(Path(tmp)).database_path)
+            configure_runtime(repo, Path(tmp))
+            before = repo.list_members(active_only=False)
+            colors = repo.member_color_assignments(current_only=False)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                repo.rename_user("ali_user", "ali_new", expected_telegram_id=999)
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                repo.rename_user("ali_user", "sara_user")
+            self.assertEqual(repo.list_members(active_only=False), before)
+            self.assertEqual(repo.member_color_assignments(current_only=False), colors)
+            self.assertEqual(repo.username_aliases(), {})
+            repo.rename_user("ali_user", "ali_new", expected_telegram_id=1)
+            with self.assertRaisesRegex(ValueError, "historical Telegram identity"):
+                repo.rename_user("sara_user", "ali_user")
+            with self.assertRaisesRegex(ValueError, "historical username"):
+                repo.upsert_user(username="ali_user", display_name="Other", role="backend", access_level="member", telegram_id=999)
+            self.assertEqual(repo.get_user_by_username("sara_user")["telegram_id"], 2)
+            self.assertEqual(repo.get_user_by_username("ali_new")["telegram_id"], 1)
+
+    def test_preview_after_rename_refreshes_snapshot_key_and_personal_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = BotRepository(settings(tmp_path).database_path)
+            configure_runtime(repo, tmp_path)
+            fake = FakeTelegram()
+            bot = AdhocTelegramBot(settings(tmp_path), members(), repo, fake)
+            survey = seed_collecting_survey(repo, status="pending_admin_review")
+            for member in schedule_members(members()):
+                repo.save_survey_response(survey.id, AvailabilityResponse(member.telegram_id, member.name, [], [], True))
+            answers = repo.list_survey_response_details(survey.id)
+            repo.rename_user("ali_user", "ali_new", expected_telegram_id=1)
+            self.assertEqual(repo.list_survey_participants(survey.id)[0].username, "ali_user")
+            bot.create_preview(2026, 8, survey_id=survey.id)
+            refreshed = repo.get_survey(survey.id)
+            stats = json.loads(refreshed.stats_json)
+            self.assertIn("ali_new", stats)
+            self.assertNotIn("ali_user", stats)
+            member = next(m for m in repo.list_survey_participants(survey.id) if m.telegram_id == 1)
+            self.assertEqual(member.username, "ali_new")
+            bot.notify_members_schedule_published(refreshed)
+            summary = next(message["text"] for message in fake.messages if message["chat_id"] == 1)
+            self.assertIn(f"Main days: {stats['ali_new']['main_count']}", summary)
+            self.assertGreater(stats["ali_new"]["main_count"], 0)
+            self.assertEqual(repo.list_survey_response_details(survey.id), answers)
+
     def test_username_cannot_rebind_existing_telegram_identity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

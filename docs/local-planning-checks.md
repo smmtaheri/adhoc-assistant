@@ -186,6 +186,28 @@ counts, and `review.warning_items` for unavoidable Thursday repetitions.
 
 ## User management after validation and deployment
 
+### Renaming a Telegram username on the same account
+
+Use the dedicated rename operation, not a new upsert:
+
+```bash
+python -m adhoc_assistant.telegram_bot --database /path/to/db.sqlite3 \
+  --rename-user OLD_USERNAME --new-username NEW_USERNAME \
+  --user-telegram-id EXPECTED_NUMERIC_ID
+```
+
+The numeric ID is an optional identity guard. The account must already have a
+positive bound ID; the command refuses name/identity/color conflicts. It preserves
+role, access, availability, scheduling level and color. No Telegram messages are
+sent, and `/start` is not needed again. Existing responses, published snapshots,
+daily schedule entries, monthly statistics and reminder markers are not rewritten.
+An additive `bot_user_username_aliases` table retains old keys for history and
+live lookup: daily mentions use the new username even for old published entries.
+Aliases are not login credentials and cannot authorize another Telegram account.
+A subsequent preview refreshes the participant's username by numeric ID.
+Back up the live SQLite database before deploying/running a rename. No bot restart
+is required after the rename itself; the running bot refreshes its roster.
+
 These are actual management operations, **not offline tests**:
 
 ```bash

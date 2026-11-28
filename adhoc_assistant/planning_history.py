@@ -120,6 +120,12 @@ def load_planning_history(
     with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
         conn.row_factory = sqlite3.Row
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "bot_user_username_aliases" in tables:
+            for row in conn.execute("SELECT username, telegram_id FROM bot_user_username_aliases"):
+                key = by_id.get(row["telegram_id"])
+                if key:
+                    canonical_keys[row["username"]] = key
+                    aliases[row["username"]].add(key)
         for month_index, (hist_year, hist_month) in enumerate(months):
             snapshots = []
             if "surveys" in tables:
